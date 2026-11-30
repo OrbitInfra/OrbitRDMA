@@ -55,6 +55,7 @@ fn standard_import_and_failed_retirement_keep_the_callers_handles() {
                 let mr = memory.mr;
                 assert!(!mr.is_null());
                 let key = local_key(&memory, address as u64, 64).unwrap();
+                assert_ne!(key, 0);
                 assert_eq!(local_key(&memory, address as u64 + 63, 1), Ok(key));
                 for (start, len) in [
                     (32, 1),
@@ -100,6 +101,22 @@ fn standard_import_and_failed_retirement_keep_the_callers_handles() {
                 assert_eq!(deregister(&mut memory), 0);
                 assert!(memory.mr.is_null());
                 assert_eq!(local_key(&memory, address as u64, 1), Err(libc::EINVAL));
+                // Reuse the cleared slot for an ordinary host MR at a different base.
+                assert_eq!(
+                    register_memory(
+                        &mut memory,
+                        &device,
+                        base.cast(),
+                        16,
+                        false,
+                        RegistrationSource::Host
+                    ),
+                    0
+                );
+                let host_key = local_key(&memory, base as u64, 16).unwrap();
+                assert_ne!(host_key, key);
+                assert_eq!(local_key(&memory, address as u64, 1), Err(libc::EINVAL));
+                assert_eq!(deregister(&mut memory), 0);
                 assert_eq!(
                     register_memory(
                         &mut memory,
@@ -115,7 +132,7 @@ fn standard_import_and_failed_retirement_keep_the_callers_handles() {
                 p.fault("free_mr", "");
                 assert_eq!(deregister(&mut memory), libc::EIO);
                 assert_eq!(memory.mr, live);
-                assert_eq!(p.count("mr"), 0);
+                assert_eq!(p.count("mr"), 1);
                 export.metadata().unwrap();
                 // Quarantine the external owners on an ambiguous destroy. The isolated
                 // fixture process reclaims them on exit; never retry or tear down the PD.

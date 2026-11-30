@@ -6,7 +6,7 @@ The standalone Cargo package is `orbit-rdma`, imported as `orbit_rdma`. Version 
 
 ## Try device discovery
 
-Use stable Rust or Rust 1.85.0 on Linux. On Debian or Ubuntu, install `build-essential`, `libclang-dev` and `libibverbs-dev`. Add the dependency with `cargo add orbit-rdma@0.2`.
+Use stable Rust or Rust 1.85.0 on Linux. On Debian or Ubuntu, install `build-essential`, `libclang-dev` and `libibverbs-dev`. Add the dependency with `cargo add orbit-rdma@0.3`.
 
 ```rust
 fn main() -> Result<(), orbit_rdma::Error> {
