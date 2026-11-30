@@ -56,6 +56,11 @@ TOML
 CC=false CXX=false cargo build --manifest-path "$work/consumer/Cargo.toml" --offline --locked --target-dir "$work/build"
 CC=false CXX=false cargo build --manifest-path "$work/consumer/Cargo.toml" --offline --locked --target-dir "$work/build" --features tokio --bin async_peer
 CC=false CXX=false cargo build --manifest-path "$work/pkg/Cargo.toml" --offline --locked --target-dir "$work/build" --all-features
+mkdir -p "$work/standard-headers/infiniband"
+printf '%s\n' '#error dmabuf must build with standard verbs headers alone' > "$work/standard-headers/infiniband/mlx5dv.h"
+BINDGEN_EXTRA_CLANG_ARGS="-I$work/standard-headers ${BINDGEN_EXTRA_CLANG_ARGS:-}" CC=false CXX=false \
+    cargo build --manifest-path "$work/pkg/Cargo.toml" --offline --locked --target-dir "$work/build" \
+    --features dmabuf --example dmabuf_registration
 probe="$work/build/debug/orbit-rdma-consumer"
 dynamic=$(LC_ALL=C readelf -d "$probe")
 if [[ "$dynamic" == *libibverbs* ]]; then

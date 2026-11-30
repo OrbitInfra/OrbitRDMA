@@ -397,10 +397,7 @@ int ibv_destroy_cq(struct ibv_cq *c) {
     free(c);
     return 0;
 }
-struct ibv_mr *ibv_reg_mr(struct ibv_pd *p, void *a, size_t n, int flags) {
-    if (event("mr") ||
-        (flags != IBV_ACCESS_LOCAL_WRITE && flags != (IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_MW_BIND)))
-        return NULL;
+static struct ibv_mr *new_mr(struct ibv_pd *p, void *a, size_t n) {
     struct test_mr *entry = calloc(1, sizeof(*entry));
     if (!entry)
         return NULL;
@@ -414,6 +411,20 @@ struct ibv_mr *ibv_reg_mr(struct ibv_pd *p, void *a, size_t n, int flags) {
     m->length = n;
     m->rkey = 0xdead;
     return m;
+}
+struct ibv_mr *ibv_reg_mr(struct ibv_pd *p, void *a, size_t n, int flags) {
+    if (event("mr") ||
+        (flags != IBV_ACCESS_LOCAL_WRITE && flags != (IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_MW_BIND)))
+        return NULL;
+    return new_mr(p, a, n);
+}
+struct ibv_mr *ibv_reg_dmabuf_mr(struct ibv_pd *p, uint64_t off, size_t n, uint64_t addr, int fd, int flags) {
+    if (event("dmabuf")) { errno = EOPNOTSUPP; return NULL; }
+    if (fcntl(fd, F_GETFD) < 0 || off != 32 || n != 64 || flags != IBV_ACCESS_LOCAL_WRITE) {
+        errno = EINVAL;
+        return NULL;
+    }
+    return new_mr(p, (void *)(uintptr_t)addr, n);
 }
 int ibv_dereg_mr(struct ibv_mr *m) {
     if (event("free_mr"))

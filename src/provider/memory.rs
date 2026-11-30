@@ -1,9 +1,10 @@
 use super::*;
-/// Optional rdma-core dma-buf registration entry point. The caller owns the export FD.
-#[cfg(feature = "mlx5")]
+/// Standard rdma-core dma-buf registration ABI. The caller owns the export FD.
+#[cfg(feature = "dmabuf")]
 pub type DmaBufVerb =
     unsafe extern "C" fn(*mut c_void, u64, usize, u64, c_int, c_int) -> *mut c_void;
-#[cfg(feature = "mlx5")]
+/// Looks up the standard symbol. Import support is determined by registering on the selected PD.
+#[cfg(feature = "dmabuf")]
 pub fn dmabuf_verb() -> Option<DmaBufVerb> {
     crate::sys::get().ok()?.dmabuf
 }
@@ -12,7 +13,7 @@ pub fn dmabuf_verb() -> Option<DmaBufVerb> {
 pub enum RegistrationSource {
     Host,
     Unavailable,
-    #[cfg(feature = "mlx5")]
+    #[cfg(feature = "dmabuf")]
     DmaBuf {
         base: u64,
         size: usize,
@@ -20,8 +21,17 @@ pub enum RegistrationSource {
         register: DmaBufVerb,
     },
 }
-// All native CUDA MRs, including private-PD grants, pass this boundary.
-/// Register a subrange on an existing protection domain.
+// Match the verbs pointer/errno convention when rejecting before the provider call.
+fn registration_error(code: c_int) -> *mut c_void {
+    // SAFETY: libc provides a writable errno slot for the calling Linux thread.
+    unsafe { *libc::__errno_location() = code };
+    std::ptr::null_mut()
+}
+
+/// Register a subrange on an existing protection domain. Returns null with errno on error.
+/// For a dma-buf, `base` is the IOVA corresponding to export offset zero and
+/// `buffer` is the desired subrange IOVA. The IOVA and its offset in the FD
+/// must have the same page offset as required by rdma-core.
 ///
 /// # Safety
 /// The PD, address, backing and dma-buf callback/FD if present must remain valid through deregistration.
@@ -33,26 +43,32 @@ pub unsafe fn register_on_pd(
     access: c_int,
 ) -> *mut c_void {
     match source {
-        RegistrationSource::Unavailable => return std::ptr::null_mut(),
+        RegistrationSource::Unavailable => return registration_error(libc::EOPNOTSUPP),
         RegistrationSource::Host => {}
-        #[cfg(feature = "mlx5")]
+        #[cfg(feature = "dmabuf")]
         RegistrationSource::DmaBuf {
             base,
             size,
             fd,
             register,
         } => {
-            let Some(offset) = (buffer as u64).checked_sub(base) else {
-                return std::ptr::null_mut();
+            if fd < 0 {
+                return registration_error(libc::EBADF);
+            }
+            let address = buffer as u64;
+            let Some(offset) = address.checked_sub(base) else {
+                return registration_error(libc::EINVAL);
             };
-            if offset
-                .checked_add(length as u64)
-                .is_none_or(|end| end > size as u64)
+            if length == 0
+                || address.checked_add(length as u64).is_none()
+                || offset
+                    .checked_add(length as u64)
+                    .is_none_or(|end| end > size as u64)
             {
-                return std::ptr::null_mut();
+                return registration_error(libc::EINVAL);
             }
             // SAFETY: the caller retains this FD, PD and exclusive backing until the native MR retires.
-            return unsafe { register(pd, offset, length, buffer as u64, fd, access) };
+            return unsafe { register(pd, offset, length, address, fd, access) };
         }
     }
     // SAFETY: host backing or a positively selected peermem route is retained by

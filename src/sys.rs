@@ -48,7 +48,7 @@ macro_rules! exports {
             $(#[allow(dead_code)] pub(crate) $name: unsafe extern "C" fn($($ty),*) -> $ret,)+
             #[allow(dead_code)]
             pub(crate) port_speed: Option<PortSpeed>,
-            #[cfg(feature = "mlx5")]
+            #[cfg(feature = "dmabuf")]
             pub(crate) dmabuf: Option<crate::provider::DmaBufVerb>,
             _library: Library,
         }
@@ -70,7 +70,7 @@ macro_rules! exports {
                     // versions omit the symbol. Its owner is the same DSO.
                     port_speed: unsafe { library.get::<PortSpeed>(b"ibv_query_port_speed\0") }
                         .ok().map(|symbol| *symbol),
-                    #[cfg(feature = "mlx5")]
+                    #[cfg(feature = "dmabuf")]
                     // SAFETY: the optional dma-buf entry point has the rdma-core ABI and the table retains the DSO.
                     dmabuf: unsafe { library.get::<crate::provider::DmaBufVerb>(b"ibv_reg_dmabuf_mr\0") }
                         .ok().map(|symbol| *symbol),

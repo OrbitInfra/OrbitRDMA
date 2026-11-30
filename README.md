@@ -123,10 +123,18 @@ The optional `provider` feature provides Linux port and GID inventory and bounde
 protection domains, RC transitions, memory registrations and asynchronous device
 events. Native resources may be present after a failed create. The caller must
 retain those slots, their parents and the backing until successful retirement.
-The optional `mlx5` feature currently gates the standard rdma-core dma-buf
-registration entry point as well as mlx5-specific DevX keys. Each RNIC driver
-must support importing the exported GPU allocation for the dma-buf route to work.
-The application retains the allocation and export FD through deregistration.
+The standalone `dmabuf` feature in this checkout allows any supporting provider to
+register an exported allocation. In the published 0.2.1 crate, enable `mlx5` to
+access the same registration entry point.
+`provider::dmabuf_verb()` checks for the standard rdma-core
+`ibv_reg_dmabuf_mr` symbol. The actual registration on the selected PD checks
+whether its driver can import that FD. A missing symbol or a rejected import
+does not fall back to host registration. The caller retains the allocation,
+export FD and PD through successful deregistration, including a failed cleanup.
+The `mlx5` feature includes `dmabuf` for existing callers and adds mlx5 DevX
+keys. Building with `dmabuf` alone requires only the standard verbs headers.
+The [registration example](tests/package/dmabuf_registration.rs) imports a real
+dma-buf passed on standard input and deregisters it on the chosen device.
 
 Engines with an existing CQ poller can call `provider::prepare_shared_window` for a grant's exact host range. Feed that grant's signaled BIND and LOCAL_INV completions to `provider::SharedWindowControl`. It uses the same QP, work ID, opcode and status checks as `QueuePair::expose_window`. After successful LOCAL_INV, retire the MW and private MR before releasing the external DMA loan.
 

@@ -91,7 +91,7 @@ fn table_retains_loaded_code_with_and_without_optional_port_speed() {
         let close_status = unsafe { (native.ibv_close_device)(std::ptr::null_mut()) };
         assert_eq!(close_status, libc::EIO);
         assert_eq!(native.port_speed.is_some(), optional);
-        #[cfg(feature = "mlx5")]
+        #[cfg(feature = "dmabuf")]
         assert_eq!(native.dmabuf.is_some(), optional);
         if let Some(speed) = native.port_speed {
             let mut value = 0;
@@ -100,6 +100,17 @@ fn table_retains_loaded_code_with_and_without_optional_port_speed() {
             assert_eq!(value, 2000);
         }
     }
+}
+
+#[cfg(feature = "dmabuf")]
+#[test]
+fn missing_dmabuf_symbol_keeps_core_provider_available() {
+    let fixture = Fixture::new();
+    let file = fixture.build(true, Some("ibv_reg_dmabuf_mr"));
+    let native = Native::load(file.as_os_str()).unwrap();
+    assert!(native.port_speed.is_some());
+    assert!(native.dmabuf.is_none());
+    assert_eq!(native.devices().unwrap().len(), 2);
 }
 
 #[test]
