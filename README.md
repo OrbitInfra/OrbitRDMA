@@ -2,7 +2,7 @@
 
 OrbitRDMA is a Rust library for moving bytes between registered host buffers over Linux RDMA. It supports one-sided READ/WRITE and two-sided SEND/RECV on reliable connected (RC) queue pairs. The application chooses its control channel and decides which ranges to expose.
 
-The standalone Cargo package is `orbit-rdma`, imported as `orbit_rdma`. Version `0.2.2` exposes standard dma-buf registration independently of mlx5. [Development plan](docs/development-plan.md#delivery-order)
+The standalone Cargo package is `orbit-rdma`, imported as `orbit_rdma`. Version `0.3.0` exposes standard dma-buf registration independently of mlx5. [Development plan](docs/development-plan.md#delivery-order)
 
 ## Try device discovery
 
@@ -134,6 +134,13 @@ The `mlx5` feature includes `dmabuf` for existing callers and adds mlx5 DevX
 keys. Building with `dmabuf` alone requires only the standard verbs headers.
 The [registration example](tests/package/dmabuf_registration.rs) imports a real
 dma-buf passed on standard input and deregisters it on the chosen device.
+
+In 0.3, the low-level `provider::Memory::mr` field carries a `RegisteredMr`.
+Copy this handle when lending a cached MR to a grant. It pairs the native MR
+with the IOVA passed at registration. For a dma-buf, libibverbs stores the
+export offset in the native MR’s address field. Local-key lookup and grant
+bounds use the registered IOVA, including when a subrange has a nonzero offset.
+Use `as_raw()` when passing the handle to native code.
 
 Engines with an existing CQ poller can call `provider::prepare_shared_window` for a grant's exact host range. Feed that grant's signaled BIND and LOCAL_INV completions to `provider::SharedWindowControl`. It uses the same QP, work ID, opcode and status checks as `QueuePair::expose_window`. After successful LOCAL_INV, retire the MW and private MR before releasing the external DMA loan.
 

@@ -148,10 +148,47 @@ impl Default for AsyncEvent {
     }
 }
 
+/// A borrowed native MR and the IOVA of its first registered byte. Copying the
+/// handle confers no ownership and does not extend the registration's lifetime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct RegisteredMr {
+    raw: *mut c_void,
+    iova: u64,
+}
+
+impl RegisteredMr {
+    /// Pair an externally managed MR with the IOVA supplied when registering it.
+    /// Native operations using this handle require the MR and its backing to be live.
+    pub fn from_raw(raw: *mut c_void, iova: u64) -> Self {
+        if raw.is_null() {
+            Self::default()
+        } else {
+            Self { raw, iova }
+        }
+    }
+
+    pub fn as_raw(self) -> *mut c_void {
+        self.raw
+    }
+
+    pub fn is_null(self) -> bool {
+        self.raw.is_null()
+    }
+
+    fn covers(self, address: u64, length: usize, registered_length: usize) -> bool {
+        address.checked_add(length as u64).is_some()
+            && address
+                .checked_sub(self.iova)
+                .and_then(|offset| offset.checked_add(length as u64))
+                .is_some_and(|end| end <= registered_length as u64)
+    }
+}
+
 /// Native registration and authorization handles retained by their caller through retirement.
 #[repr(C)]
 pub struct Memory {
-    pub mr: *mut c_void,
+    pub mr: RegisteredMr,
     pub mw: *mut c_void,
     pub window_key: u32,
     /// Allocate an exact-range MR on a fresh protection domain for this connection.
@@ -163,7 +200,7 @@ pub struct Memory {
 impl Default for Memory {
     fn default() -> Self {
         Self {
-            mr: std::ptr::null_mut(),
+            mr: RegisteredMr::default(),
             mw: std::ptr::null_mut(),
             window_key: 0,
             remote_mr: false,
@@ -225,7 +262,6 @@ macro_rules! destroy {
     };
 }
 destroy!(destroy_qp, ConnectionHandles, qp, ibv_destroy_qp);
-destroy!(deregister, Memory, mr, ibv_dereg_mr);
 destroy!(destroy_cq, CqHandles, cq, ibv_destroy_cq);
 destroy!(
     close_completion_channel,

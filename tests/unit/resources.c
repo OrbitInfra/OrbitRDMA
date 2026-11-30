@@ -420,11 +420,12 @@ struct ibv_mr *ibv_reg_mr(struct ibv_pd *p, void *a, size_t n, int flags) {
 }
 struct ibv_mr *ibv_reg_dmabuf_mr(struct ibv_pd *p, uint64_t off, size_t n, uint64_t addr, int fd, int flags) {
     if (event("dmabuf")) { errno = EOPNOTSUPP; return NULL; }
-    if (fcntl(fd, F_GETFD) < 0 || off != 32 || n != 64 || flags != IBV_ACCESS_LOCAL_WRITE) {
+    if (fcntl(fd, F_GETFD) < 0 || off != 32 || (addr & 0xffff) != off || n != 64 || flags != IBV_ACCESS_LOCAL_WRITE) {
         errno = EINVAL;
         return NULL;
     }
-    return new_mr(p, (void *)(uintptr_t)addr, n);
+    /* rdma-core writes the dma-buf offset into mr->addr after registration. */
+    return new_mr(p, (void *)(uintptr_t)off, n);
 }
 int ibv_dereg_mr(struct ibv_mr *m) {
     if (event("free_mr"))

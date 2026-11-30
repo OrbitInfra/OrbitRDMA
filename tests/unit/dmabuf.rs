@@ -1,7 +1,7 @@
 use super::provider::isolated;
 use orbit_rdma::provider::{
-    DeviceHandles, Memory, RegistrationSource, deregister, dmabuf_verb, open_device,
-    register_memory,
+    ConnectionHandles, DeviceHandles, Memory, RegistrationSource, deregister, dmabuf_verb,
+    local_key, open_device, prepare_grant, register_memory,
 };
 use std::{fs::File, os::fd::AsRawFd};
 
@@ -54,10 +54,52 @@ fn standard_import_and_failed_retirement_keep_the_callers_handles() {
                 assert_eq!(import(source(96, fd), address.cast(), 64), 0);
                 let mr = memory.mr;
                 assert!(!mr.is_null());
-                assert!(orbit_rdma::provider::local_key(&memory, address as u64, 64).is_ok());
-                assert!(orbit_rdma::provider::local_key(&memory, base as u64, 64).is_err());
+                let key = local_key(&memory, address as u64, 64).unwrap();
+                assert_eq!(local_key(&memory, address as u64 + 63, 1), Ok(key));
+                for (start, len) in [
+                    (32, 1),
+                    (base as u64, 1),
+                    (address as u64 + 63, 2),
+                    (u64::MAX, 2),
+                ] {
+                    assert_eq!(local_key(&memory, start, len), Err(libc::EINVAL));
+                }
+                let mut qp = ConnectionHandles::default();
+                for gpu_parent in [false, true] {
+                    let mut borrowed = Memory {
+                        mr,
+                        gpu_parent,
+                        ..Memory::default()
+                    };
+                    let permission = u32::from(gpu_parent);
+                    assert_eq!(
+                        prepare_grant(
+                            &mut qp,
+                            &mut borrowed,
+                            &device,
+                            address.add(8).cast(),
+                            56,
+                            permission,
+                            source(96, fd)
+                        ),
+                        0
+                    );
+                    assert_eq!(
+                        prepare_grant(
+                            &mut qp,
+                            &mut borrowed,
+                            &device,
+                            32_usize as *mut _,
+                            1,
+                            permission,
+                            source(96, fd)
+                        ),
+                        libc::EINVAL
+                    );
+                }
                 assert_eq!(deregister(&mut memory), 0);
                 assert!(memory.mr.is_null());
+                assert_eq!(local_key(&memory, address as u64, 1), Err(libc::EINVAL));
                 assert_eq!(
                     register_memory(
                         &mut memory,

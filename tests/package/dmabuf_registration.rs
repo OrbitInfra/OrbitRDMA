@@ -60,6 +60,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "ibv_reg_dmabuf_mr",
             provider::register_memory(&mut memory, &device, IOVA as *mut _, size, false, source),
         );
+        check(
+            "local_key for registered IOVA",
+            provider::local_key(&memory, IOVA as u64, size)
+                .err()
+                .unwrap_or(0),
+        );
+        if provider::local_key(&memory, IOVA as u64 - 1, 1) != Err(libc::EINVAL) {
+            check("out-of-range IOVA accepted", libc::EPROTO);
+        }
         check("ibv_dereg_mr", provider::deregister(&mut memory));
         check("ibv_dealloc_pd", provider::dealloc_pd(&mut device));
         check("ibv_close_device", provider::close_device(&mut device));
