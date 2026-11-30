@@ -2,7 +2,7 @@
 
 OrbitRDMA is a Rust library for moving bytes between registered host buffers over Linux RDMA. It supports one-sided READ/WRITE and two-sided SEND/RECV on reliable connected (RC) queue pairs. The application chooses its control channel and decides which ranges to expose.
 
-The standalone Cargo package is `orbit-rdma`, imported as `orbit_rdma`. Version `0.3.0` exposes standard dma-buf registration independently of mlx5. [Development plan](docs/development-plan.md#delivery-order)
+The standalone Cargo package is `orbit-rdma`, imported as `orbit_rdma`. The `0.3.0` release exposes standard dma-buf registration independently of mlx5. Negotiated capabilities, inline SEND and CM establishment for owned QPs below are available in the development checkout after that release. [Development plan](docs/development-plan.md#delivery-order)
 
 ## Try device discovery
 
@@ -55,7 +55,7 @@ fn control_queue(d: &Device) -> Result<QueuePair, Error> {
 }
 ```
 
-The creation call checks the requested minimum and unwinds the native resources on an undersized grant. A provider may grant more than requested, even when the requested inline capacity was zero. Registered operations still use the configured queue depths, scatter/gather limit and PD budgets. For a shared CQ, use `CompletionGroup::add_with_options` and `capabilities(id)`.
+The creation call checks the requested minimum and unwinds the native resources on an undersized grant. A failed native unwind returns `Error::Unquiesced` and retains its dependencies. A provider may grant more than requested, even when the requested inline capacity was zero. Registered operations still use the configured queue depths, scatter/gather limit and PD budgets. For a shared CQ, use `CompletionGroup::add_with_options` and `capabilities(id)`.
 
 ### Connect an owned QP with RDMA-CM
 
