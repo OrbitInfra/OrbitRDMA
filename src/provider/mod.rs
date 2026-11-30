@@ -150,11 +150,20 @@ impl Default for AsyncEvent {
 
 /// A borrowed native MR and the IOVA of its first registered byte. Copying the
 /// handle confers no ownership and does not extend the registration's lifetime.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct RegisteredMr {
     raw: *mut c_void,
     iova: u64,
+}
+
+impl Default for RegisteredMr {
+    fn default() -> Self {
+        Self {
+            raw: std::ptr::null_mut(),
+            iova: 0,
+        }
+    }
 }
 
 impl RegisteredMr {
