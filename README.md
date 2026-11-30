@@ -61,6 +61,8 @@ The creation call checks the requested minimum and unwinds the native resources 
 
 Enable `cm` and supply the numeric address of a reachable RDMA interface. On the active side, call `qp.connect_cm(address)?`. On the passive side, bind a `cm::CmListener` and call `listener.accept_queue(&mut qp)?`. With shared CQs use `group.connect_cm(id, address)?` and `group.accept_cm(id, &mut listener)?`. CM negotiates the packet sequence numbers, path MTU and READ depths. A route that resolves to a different device, port or source GID is rejected. After connection, both peers submit on their original QPs, with their original CQs, registered buffers and completion receipts. These blocking calls use the standard external-QP CM protocol without application private data. [CM queues example](tests/package/cm_queue_peer.rs)
 
+An accepted connection is ready after CM reports `ESTABLISHED` for that endpoint. If a peer sends immediately and allows few receiver-not-ready retries, pre-post receives on a shared receive queue before connecting its QP, or have the receiving application signal when its receive buffers are posted.
+
 ## Keep a connection open across windows
 
 `QueuePair::expose_window` borrows a connected QP and grants access to one range of registered **host** memory. Two disjoint windows can be open while the QP also sends or receives data. The provider must support RC and type-2B memory windows.

@@ -86,6 +86,16 @@ impl Drop for Endpoint {
     }
 }
 impl Endpoint {
+    fn event(&self, expected: ffi::rdma_cm_event_type) -> RdmaResult<&ffi::rdma_cm_event> {
+        // SAFETY: the synchronous CM id owns its latest event until the next CM operation.
+        let event = unsafe { self.id.0.as_ref().event.as_ref() }
+            .ok_or(Error::Invalid("missing CM connection event"))?;
+        if event.id != self.id.0.as_ptr() || event.event != expected || event.status != 0 {
+            return Err(Error::Invalid("unexpected CM connection event"));
+        }
+        Ok(event)
+    }
+
     pub(crate) fn create(addr: SocketAddr, passive: bool, message_qp: bool) -> RdmaResult<Self> {
         let api = std::sync::Arc::new(CmApi::load()?);
         let node = resolver_node(addr)?;
@@ -297,6 +307,7 @@ impl CmConnection {
         Self::new(ep)
     }
     fn new(ep: Endpoint) -> RdmaResult<Self> {
+        ep.event(ffi::RDMA_CM_EVENT_ESTABLISHED)?;
         let verbs = get().map_err(Error::Load)?;
         // SAFETY: the established endpoint owns its QP, PD and completion queues.
         let id = unsafe { ep.id.0.as_ref() };

@@ -74,17 +74,12 @@ impl Endpoint {
                 (self.api.connect)(raw, &mut params)
             })?;
         }
-        // SAFETY: the synchronous id owns this event up to its next CM operation.
-        let event = unsafe { self.id.0.as_ref().event.as_ref() }
-            .ok_or(Error::Invalid("missing CM connection event"))?;
         let expected = if passive {
             ffi::RDMA_CM_EVENT_CONNECT_REQUEST
         } else {
             ffi::RDMA_CM_EVENT_CONNECT_RESPONSE
         };
-        if event.event != expected || event.status != 0 {
-            return Err(Error::Invalid("unexpected CM connection event"));
-        }
+        let event = self.event(expected)?;
         // SAFETY: the checked RC event discriminant selects the connection parameters.
         let conn = unsafe { event.param.conn };
         // CM event depths are reported from the local endpoint's perspective.
@@ -149,6 +144,9 @@ impl Endpoint {
             cm_check("rdma_accept", unsafe {
                 (self.api.accept)(raw, &mut params)
             })?;
+            // Synchronous accept replaces CONNECT_REQUEST even when a disconnect
+            // with status zero arrives before the peer confirms establishment.
+            self.event(ffi::RDMA_CM_EVENT_ESTABLISHED)?;
         } else {
             // SAFETY: an active external QP must send RTU after installing the response's path.
             cm_check("rdma_establish", unsafe { (self.api.establish)(raw) })?;
