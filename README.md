@@ -2,7 +2,7 @@
 
 OrbitRDMA is a Rust library for moving bytes between registered host buffers over Linux RDMA. It supports one-sided READ/WRITE and two-sided SEND/RECV on reliable connected (RC) queue pairs. The application chooses its control channel and decides which ranges to expose.
 
-The standalone Cargo package is `orbit-rdma`, imported as `orbit_rdma`. Version `0.2.1` adds `QueuePair::send_and_poll` for busy-polling RC senders and speeds up single SENDs through the existing `submit_one` API. [Development plan](docs/development-plan.md#delivery-order)
+The standalone Cargo package is `orbit-rdma`, imported as `orbit_rdma`. Version `0.2.2` exposes standard dma-buf registration independently of mlx5. [Development plan](docs/development-plan.md#delivery-order)
 
 ## Try device discovery
 
@@ -123,9 +123,8 @@ The optional `provider` feature provides Linux port and GID inventory and bounde
 protection domains, RC transitions, memory registrations and asynchronous device
 events. Native resources may be present after a failed create. The caller must
 retain those slots, their parents and the backing until successful retirement.
-The standalone `dmabuf` feature in this checkout allows any supporting provider to
-register an exported allocation. In the published 0.2.1 crate, enable `mlx5` to
-access the same registration entry point.
+Enable the `dmabuf` feature to register an exported allocation on a supporting
+provider.
 `provider::dmabuf_verb()` checks for the standard rdma-core
 `ibv_reg_dmabuf_mr` symbol. The actual registration on the selected PD checks
 whether its driver can import that FD. A missing symbol or a rejected import
