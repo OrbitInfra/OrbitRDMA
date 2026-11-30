@@ -60,3 +60,8 @@ required-features = ["cm"]
 name = "dmabuf_registration"
 path = "tests/package/dmabuf_registration.rs"
 required-features = ["dmabuf"]
+
+[[example]]
+name = "cm_queue_peer"
+path = "tests/package/cm_queue_peer.rs"
+required-features = ["cm"]

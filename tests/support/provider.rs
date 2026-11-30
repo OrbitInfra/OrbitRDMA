@@ -121,7 +121,12 @@ pub fn isolated(name: &str, run: impl FnOnce(&Provider)) {
     let mk = Command::new("mktemp").arg("-d").output().unwrap();
     assert!(mk.status.success());
     let dir = Dir(PathBuf::from(String::from_utf8(mk.stdout).unwrap().trim()));
-    let output = Command::new("cc")
+    let mut cc = Command::new("cc");
+    if name.starts_with("cm_owned::") {
+        cc.arg("-DORBITRDMA_CM_TEST");
+        std::os::unix::fs::symlink("libibverbs.so.1", dir.0.join("librdmacm.so.1")).unwrap();
+    }
+    let output = cc
         .args(["-shared", "-fPIC", "-Wall", "-Wextra", "-Werror"])
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),

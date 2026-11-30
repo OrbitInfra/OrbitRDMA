@@ -38,22 +38,19 @@ pub unsafe fn open_rc(
             crate::sys::Cq::borrowed(h.receive_cq)?,
         )
     };
-    let (qp, qpn, sized) = api
-        .qp(
-            pd,
-            send,
-            receive,
-            sys::Creation {
-                send_depth: max_send_wr,
-                receive_depth: max_recv_wr,
-                max_sge: 1,
-                srq: None,
-                kind: sys::ffi::IBV_QPT_RC,
-            },
-        )
+    let requested = sys::Creation {
+        send_depth: max_send_wr,
+        receive_depth: max_recv_wr,
+        max_sge: 1,
+        max_inline_data: 0,
+        srq: None,
+        kind: sys::ffi::IBV_QPT_RC,
+    };
+    let (qp, qpn, granted) = api
+        .qp(pd, send, receive, requested)
         .map_err(provider_errno)?;
     h.qp = qp.raw();
-    if !sized {
+    if !requested.satisfied_by(granted) {
         return Err(libc::EOPNOTSUPP);
     }
     api.init(qp, port, grant_access(permission))

@@ -48,7 +48,7 @@ impl QueuePair {
             length: 8,
             affects_peer: true,
             state: Arc::default(),
-            loan,
+            backing: PayloadBacking::Registered { _loan: loan },
             extra: Vec::new(),
         };
         let receipt = d.api.post_payload(qp, std::slice::from_mut(&mut wr))?;

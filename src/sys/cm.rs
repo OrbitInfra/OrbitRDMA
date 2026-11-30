@@ -4,6 +4,7 @@ use crate::resource::{Cleanup, Owner};
 use crate::verbs::{Opcode, WorkRequest};
 use crate::{PostStatus, operation::reserve_ids};
 use std::{ffi::CString, net::SocketAddr};
+mod queue;
 
 type Id = *mut ffi::rdma_cm_id;
 type Addr = *mut ffi::rdma_addrinfo;
@@ -18,6 +19,9 @@ struct CmApi {
     create:
         unsafe extern "C" fn(*mut Id, Addr, *mut ffi::ibv_pd, *mut ffi::ibv_qp_init_attr) -> c_int,
     destroy: unsafe extern "C" fn(Id),
+    create_qp: unsafe extern "C" fn(Id, *mut ffi::ibv_pd, *mut ffi::ibv_qp_init_attr) -> c_int,
+    qp_attr: unsafe extern "C" fn(Id, *mut ffi::ibv_qp_attr, *mut c_int) -> c_int,
+    establish: unsafe extern "C" fn(Id) -> c_int,
     listen: unsafe extern "C" fn(Id, c_int) -> c_int,
     request: unsafe extern "C" fn(Id, *mut Id) -> c_int,
     connect: unsafe extern "C" fn(Id, *mut ffi::rdma_conn_param) -> c_int,
@@ -39,6 +43,9 @@ impl CmApi {
             free: symbol!("rdma_freeaddrinfo"),
             create: symbol!("rdma_create_ep"),
             destroy: symbol!("rdma_destroy_ep"),
+            create_qp: symbol!("rdma_create_qp"),
+            qp_attr: symbol!("rdma_init_qp_attr"),
+            establish: symbol!("rdma_establish"),
             listen: symbol!("rdma_listen"),
             request: symbol!("rdma_get_request"),
             connect: symbol!("rdma_connect"),
@@ -68,18 +75,18 @@ fn resolver_node(addr: SocketAddr) -> RdmaResult<CString> {
     CString::new(node).map_err(|_| Error::Invalid("CM address"))
 }
 
-struct Endpoint {
+pub(crate) struct Endpoint {
     api: std::sync::Arc<CmApi>,
-    id: NonNull<ffi::rdma_cm_id>,
+    id: Handle<ffi::rdma_cm_id>,
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
         // SAFETY: this is the sole endpoint owner; a connection holds it back while DMA is uncertain.
-        unsafe { (self.api.destroy)(self.id.as_ptr()) };
+        unsafe { (self.api.destroy)(self.id.0.as_ptr()) };
     }
 }
 impl Endpoint {
-    fn create(addr: SocketAddr, passive: bool) -> RdmaResult<Self> {
+    pub(crate) fn create(addr: SocketAddr, passive: bool, message_qp: bool) -> RdmaResult<Self> {
         let api = std::sync::Arc::new(CmApi::load()?);
         let node = resolver_node(addr)?;
         let service =
@@ -95,27 +102,38 @@ impl Endpoint {
         let rc = unsafe { (api.resolve)(node.as_ptr(), service.as_ptr(), &hints, &mut info) };
         cm_check("rdma_getaddrinfo", rc)?;
         let info = NonNull::new(info).ok_or(Error::Invalid("null CM address info"))?;
-        let mut init = ffi::ibv_qp_init_attr {
-            qp_type: ffi::IBV_QPT_RC,
-            cap: ffi::ibv_qp_cap {
-                max_send_wr: 1,
-                max_recv_wr: 1,
-                max_send_sge: 1,
-                max_recv_sge: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let mut init = message_qp.then(message_attributes);
         let mut id = std::ptr::null_mut();
-        // SAFETY: the resolver owns info; CM creates an endpoint with private QP and CQs.
-        let rc = unsafe { (api.create)(&mut id, info.as_ptr(), std::ptr::null_mut(), &mut init) };
+        // SAFETY: info and the optional message-QP attributes are live through endpoint creation.
+        let rc = unsafe {
+            (api.create)(
+                &mut id,
+                info.as_ptr(),
+                std::ptr::null_mut(),
+                init.as_mut().map_or(std::ptr::null_mut(), |a| a),
+            )
+        };
         // SAFETY: create_ep no longer references the resolver's address list.
         unsafe { (api.free)(info.as_ptr()) };
         cm_check("rdma_create_ep", rc)?;
         Ok(Self {
             api,
-            id: NonNull::new(id).ok_or(Error::Invalid("null CM endpoint"))?,
+            id: handle(id, "CM endpoint")?,
         })
+    }
+}
+
+fn message_attributes() -> ffi::ibv_qp_init_attr {
+    ffi::ibv_qp_init_attr {
+        qp_type: ffi::IBV_QPT_RC,
+        cap: ffi::ibv_qp_cap {
+            max_send_wr: 1,
+            max_recv_wr: 1,
+            max_send_sge: 1,
+            max_recv_sge: 1,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -126,30 +144,38 @@ impl CmListener {
         if backlog <= 0 {
             return Err(Error::Invalid("CM listen backlog"));
         }
-        let ep = Endpoint::create(addr, true)?;
+        let ep = Endpoint::create(addr, true, false)?;
         // SAFETY: ep is a private passive CM endpoint.
         cm_check("rdma_listen", unsafe {
-            (ep.api.listen)(ep.id.as_ptr(), backlog)
+            (ep.api.listen)(ep.id.0.as_ptr(), backlog)
         })?;
         Ok(Self(ep))
     }
     pub fn local_port(&self) -> u16 {
         // SAFETY: the listener retains this bound CM id.
-        u16::from_be(unsafe { (self.0.api.port)(self.0.id.as_ptr()) })
+        u16::from_be(unsafe { (self.0.api.port)(self.0.id.0.as_ptr()) })
     }
-    pub fn accept(&mut self) -> RdmaResult<CmConnection> {
+    pub(crate) fn request(&mut self) -> RdmaResult<Endpoint> {
         let mut id = std::ptr::null_mut();
         // SAFETY: the exclusively borrowed listener retains its event channel; id is writable.
         cm_check("rdma_get_request", unsafe {
-            (self.0.api.request)(self.0.id.as_ptr(), &mut id)
+            (self.0.api.request)(self.0.id.0.as_ptr(), &mut id)
         })?;
-        let ep = Endpoint {
+        Ok(Endpoint {
             api: self.0.api.clone(),
-            id: NonNull::new(id).ok_or(Error::Invalid("null CM request"))?,
-        };
+            id: handle(id, "CM request")?,
+        })
+    }
+    pub fn accept(&mut self) -> RdmaResult<CmConnection> {
+        let ep = self.request()?;
+        let mut init = message_attributes();
+        // SAFETY: only the simple message connection delegates its QP and CQs to CM.
+        cm_check("rdma_create_qp", unsafe {
+            (ep.api.create_qp)(ep.id.0.as_ptr(), std::ptr::null_mut(), &mut init)
+        })?;
         // SAFETY: CM owns the newly created child QP; null selects standard connection parameters.
         cm_check("rdma_accept", unsafe {
-            (ep.api.accept)(ep.id.as_ptr(), std::ptr::null_mut())
+            (ep.api.accept)(ep.id.0.as_ptr(), std::ptr::null_mut())
         })?;
         CmConnection::new(ep)
     }
@@ -263,17 +289,17 @@ pub struct CmMessage {
 pub struct CmConnection(Owner<Connection>);
 impl CmConnection {
     pub fn connect(addr: SocketAddr) -> RdmaResult<Self> {
-        let ep = Endpoint::create(addr, false)?;
+        let ep = Endpoint::create(addr, false, true)?;
         // SAFETY: ep owns an active RC id and CM-created QP.
         cm_check("rdma_connect", unsafe {
-            (ep.api.connect)(ep.id.as_ptr(), std::ptr::null_mut())
+            (ep.api.connect)(ep.id.0.as_ptr(), std::ptr::null_mut())
         })?;
         Self::new(ep)
     }
     fn new(ep: Endpoint) -> RdmaResult<Self> {
         let verbs = get().map_err(Error::Load)?;
         // SAFETY: the established endpoint owns its QP, PD and completion queues.
-        let id = unsafe { ep.id.as_ref() };
+        let id = unsafe { ep.id.0.as_ref() };
         let qp = handle(id.qp, "CM QP")?;
         let pd = handle(id.pd, "CM PD")?;
         let send = handle(id.send_cq, "CM send CQ")?;

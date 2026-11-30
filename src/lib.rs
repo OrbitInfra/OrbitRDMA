@@ -33,21 +33,22 @@ mod sys;
 mod window;
 
 #[cfg(target_os = "linux")]
-pub use device::{Device, Limits, Link, Port, SharedQueueUsage, Usage};
+pub use device::{Device, DeviceCapabilities, Limits, Link, Port, SharedQueueUsage, Usage};
 #[cfg(target_os = "linux")]
 pub use memory::{
     HostBuffer, Permissions, ReadRange, RegisteredMemory, RegisteredRange, WriteRange,
 };
 #[cfg(target_os = "linux")]
 pub use operation::{
-    Completion, DatagramAddress, DatagramQueue, DatagramReceipt, Immediate, Operation, Outcome,
-    PolledSend, PostStatus, Reclaim, Rejected, RejectedOne, Request, SharedReceiveQueue,
-    SingleSubmission, Submission, Transfer, TransferFailure, VectoredSubmission,
+    Completion, DatagramAddress, DatagramQueue, DatagramReceipt, Immediate, InlineSubmission,
+    Operation, Outcome, PolledSend, PostStatus, Reclaim, Rejected, RejectedOne, Request,
+    SharedReceiveQueue, SingleSubmission, Submission, Transfer, TransferFailure,
+    VectoredSubmission,
 };
 #[cfg(target_os = "linux")]
 pub use queue::group::{CompletionGroup, QueueId};
 #[cfg(target_os = "linux")]
-pub use queue::{ConnectionParams, QueueConfig, QueuePair};
+pub use queue::{ConnectionParams, QueueCapabilities, QueueConfig, QueueOptions, QueuePair};
 #[cfg(target_os = "linux")]
 pub use verbs::AtomicOperation;
 #[cfg(target_os = "linux")]

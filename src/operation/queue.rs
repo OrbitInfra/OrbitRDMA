@@ -14,6 +14,10 @@ mod srq;
 mod vectored;
 pub use srq::SharedReceiveQueue;
 
+enum PayloadBacking {
+    Registered { _loan: Loan },
+    Inline { _permit: crate::device::Permit },
+}
 struct Pending {
     id: u64,
     group: u64,
@@ -22,7 +26,7 @@ struct Pending {
     length: u32,
     affects_peer: bool,
     state: Arc<Mutex<State>>,
-    loan: Loan,
+    backing: PayloadBacking,
     extra: Vec<Loan>,
 }
 impl Pending {
@@ -50,7 +54,7 @@ impl Pending {
         datagram: Option<DatagramReceipt>,
     ) {
         let mut state = lock(&self.state);
-        drop((self.loan, self.extra));
+        drop((self.backing, self.extra));
         if state.outcome.is_none() {
             state.immediate = immediate;
             state.datagram = datagram;
@@ -405,7 +409,7 @@ impl QueueData {
                 length,
                 affects_peer: r.transfer.affects_peer(),
                 state: self.payload.next_state(),
-                loan,
+                backing: PayloadBacking::Registered { _loan: loan },
                 extra: Vec::new(),
             },
             wr,
@@ -463,9 +467,12 @@ impl QueueData {
             u32::try_from(buffer.bounds().len()).map_err(|_| Error::Invalid("SGE length"))?;
         let loan = buffer.dma(&self.domain, false, false, length as usize)?;
         let state = self.payload.next_state();
-        let receipt = self
-            .api
-            .post_rc_send(qp, id, &loan, length, self.payload.last_read)?;
+        let receipt = self.api.post_rc_send(
+            qp,
+            id,
+            sys::transfer::SendSource::Registered(&loan, length),
+            self.payload.last_read,
+        )?;
         let status = post_status(receipt, false)?;
         let index = self.record(
             Pending {
@@ -476,7 +483,7 @@ impl QueueData {
                 length,
                 affects_peer: true,
                 state,
-                loan,
+                backing: PayloadBacking::Registered { _loan: loan },
                 extra: Vec::new(),
             },
             status,
@@ -700,6 +707,48 @@ impl QueuePair {
             }),
             Err(error) => Err(RejectedOne { error, request }),
         }
+    }
+    /// Post a signaled SEND that copies the source into the WR. Oversized messages
+    /// are rejected before posting. Even an uncertain post can never access the slice
+    /// after this call; the QP still tracks the work and its byte budget to retirement.
+    pub fn send_inline(&mut self, bytes: &[u8]) -> Result<InlineSubmission> {
+        let (d, _, _) = self.posting_queue()?;
+        let qp = d.qp.ok_or(Error::Closed)?;
+        let length = u32::try_from(bytes.len()).map_err(|_| Error::Invalid("inline length"))?;
+        if length == 0 {
+            return Err(Error::Invalid("empty inline SEND"));
+        }
+        if length > d.caps.max_inline_data {
+            return Err(Error::Unsupported("QP inline SEND length"));
+        }
+        d.reserve_pending(1, false)?;
+        let permit = d
+            .domain
+            .reserve(crate::device::Charge::InlineSend(bytes.len()))?;
+        let id = reserve_ids(1)?;
+        let state = d.payload.next_state();
+        let receipt = d.api.post_rc_send(
+            qp,
+            id,
+            sys::transfer::SendSource::Inline(bytes),
+            d.payload.last_read,
+        )?;
+        let status = post_status(receipt, false)?;
+        d.record(
+            Pending {
+                id,
+                group: id,
+                opcode: sys::DataOpcode::Send,
+                signaled: true,
+                length,
+                affects_peer: true,
+                state: state.clone(),
+                backing: PayloadBacking::Inline { _permit: permit },
+                extra: Vec::new(),
+            },
+            status,
+        );
+        Ok(InlineSubmission { id, state, status })
     }
     /// Posts a signaled SEND. After a confirmed post, this polls once if the
     /// QP owns its CQ and has no earlier payloads, shared receive queue or attached windows.

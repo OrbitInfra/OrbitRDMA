@@ -20,7 +20,7 @@ impl Device {
         if qkey == 0 || qkey > 0x7fff_ffff {
             return Err(Error::Invalid("UD qkey"));
         }
-        let qp = self.create_qp(config, 1, false, None, Some(qkey), None)?;
+        let qp = self.create_qp(config, Default::default(), None, Some(qkey), None)?;
         let p = qp.parameters();
         Ok(DatagramQueue {
             qp,

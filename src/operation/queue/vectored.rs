@@ -55,7 +55,7 @@ impl QueuePair {
             length,
             affects_peer: transfer.affects_peer(),
             state: Arc::default(),
-            loan,
+            backing: PayloadBacking::Registered { _loan: loan },
             extra,
         };
         let receipt = d.api.post_payload(qp, std::slice::from_mut(&mut wr))?;

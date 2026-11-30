@@ -19,7 +19,7 @@ pub(crate) mod port;
 mod queue;
 pub(crate) mod shared;
 pub(crate) mod transfer;
-pub(crate) use device::{Caps, Context, Pd};
+pub(crate) use device::{Context, Pd};
 pub(crate) use memory::{Bind, Mr, Mw};
 pub(crate) use memory::{WindowBind, post_window};
 pub(crate) use queue::{Channel, Cq, Creation, Qp, RcPath};

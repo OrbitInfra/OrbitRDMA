@@ -129,6 +129,26 @@ pub enum PolledSend {
         progress_error: Option<Error>,
     },
 }
+/// A signaled inline SEND. Source bytes may be reused as soon as the post returns.
+pub struct InlineSubmission {
+    pub status: PostStatus,
+    id: u64,
+    state: Arc<Mutex<State>>,
+}
+impl InlineSubmission {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    /// Drive the queue or completion group. None means the SQ entry is still outstanding.
+    /// A failed teardown returns Unquiesced and retains the queue's reservations.
+    pub fn completion(&self) -> Result<Option<Outcome>, Error> {
+        let state = lock(&self.state);
+        if let Some(fault) = state.quarantine {
+            return Err(fault.unquiesced());
+        }
+        Ok(state.outcome.filter(|_| state.retired))
+    }
+}
 /// Receipt for a single native list post.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostStatus {

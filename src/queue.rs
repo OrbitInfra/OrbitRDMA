@@ -26,6 +26,45 @@ impl QueueConfig {
         }
     }
 }
+/// Optional verbs requested when creating an RC queue. Creation fails if the provider
+/// cannot grant the requested minima. Existing constructors request one SGE and zero inline bytes.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug)]
+pub struct QueueOptions {
+    /// Minimum send and receive scatter/gather entries per request.
+    pub max_sge: u32,
+    /// Minimum bytes that can be copied into one SEND work request.
+    pub max_inline_data: u32,
+    /// Enable remote atomic access on this QP when the device supports it.
+    pub remote_atomics: bool,
+}
+impl QueueOptions {
+    pub fn with_inline_data(mut self, minimum_bytes: u32) -> Self {
+        self.max_inline_data = minimum_bytes;
+        self
+    }
+}
+impl Default for QueueOptions {
+    fn default() -> Self {
+        Self {
+            max_sge: 1,
+            max_inline_data: 0,
+            remote_atomics: false,
+        }
+    }
+}
+
+/// Actual capacities returned by the provider after QP creation. Software admission
+/// still enforces the requested queue depths and the protection-domain budgets.
+#[non_exhaustive]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct QueueCapabilities {
+    pub max_send_wr: u32,
+    pub max_recv_wr: u32,
+    pub max_send_sge: u32,
+    pub max_recv_sge: u32,
+    pub max_inline_data: u32,
+}
 /// Exchange these fields over the application's existing control channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConnectionParams {
@@ -39,7 +78,7 @@ pub struct ConnectionParams {
     pub responder_depth: u8,
 }
 impl ConnectionParams {
-    fn validate(&self, link: Link) -> Result<()> {
+    pub(crate) fn validate(&self, link: Link) -> Result<()> {
         if self.link != link
             || !(2..=0xff_ffff).contains(&self.qpn)
             || self.psn > 0xff_ffff
@@ -66,13 +105,19 @@ pub(crate) struct QueueData {
     // RTR may receive SRQ work even if the following RTS transition fails.
     srq_exposed: bool,
     pub max_sge: u32,
+    pub caps: QueueCapabilities,
     pub atomics: bool,
     pub windows: crate::window::Windows,
+    #[cfg(feature = "cm")]
+    cm: Option<sys::cm::Endpoint>,
     #[cfg(feature = "tokio")]
     pub notifier: Option<crate::operation::notification::Notifier>,
     _permit: Permit,
 }
 impl QueueData {
+    pub(crate) fn entering_rtr(&mut self) {
+        self.srq_exposed = self.srq.is_some();
+    }
     fn destroy_qp(&mut self) -> std::result::Result<(), Fault> {
         if !self.windows.is_empty() {
             // RESET removes outstanding local WRs, including a delayed or uncertain
@@ -133,11 +178,24 @@ impl Device {
     }
     /// Request a per-WR scatter/gather capacity for both send and receive queues.
     pub fn queue_pair_with_sge(&self, config: QueueConfig, max_sge: u32) -> Result<QueuePair> {
-        self.create_qp(config, max_sge, false, None, None, None)
+        self.queue_pair_with_options(
+            config,
+            QueueOptions {
+                max_sge,
+                ..Default::default()
+            },
+        )
     }
     /// Opt in to standard 64-bit remote atomics on an atomic-capable device.
     pub fn atomic_queue_pair(&self, config: QueueConfig, max_sge: u32) -> Result<QueuePair> {
-        self.create_qp(config, max_sge, true, None, None, None)
+        self.queue_pair_with_options(
+            config,
+            QueueOptions {
+                max_sge,
+                remote_atomics: true,
+                ..Default::default()
+            },
+        )
     }
     pub fn queue_pair_with_srq(
         &self,
@@ -145,21 +203,41 @@ impl Device {
         max_sge: u32,
         srq: &crate::SharedReceiveQueue,
     ) -> Result<QueuePair> {
-        self.create_qp(config, max_sge, false, Some(srq.clone()), None, None)
+        self.create_qp(
+            config,
+            QueueOptions {
+                max_sge,
+                ..Default::default()
+            },
+            Some(srq.clone()),
+            None,
+            None,
+        )
+    }
+    pub fn queue_pair_with_options(
+        &self,
+        config: QueueConfig,
+        options: QueueOptions,
+    ) -> Result<QueuePair> {
+        self.create_qp(config, options, None, None, None)
     }
     pub(crate) fn create_qp(
         &self,
         config: QueueConfig,
-        max_sge: u32,
-        atomics: bool,
+        options: QueueOptions,
         srq: Option<crate::SharedReceiveQueue>,
         ud_key: Option<u32>,
         shared_cq: Option<Arc<group::CqOwner>>,
     ) -> Result<QueuePair> {
         let domain = self.domain()?;
+        let QueueOptions {
+            max_sge,
+            max_inline_data,
+            remote_atomics: atomics,
+        } = options;
         let shared = srq.as_ref().map(|s| s.native(domain)).transpose()?;
         let caps = domain.caps;
-        if atomics && (!caps.atomics || config.read_depth == 0) {
+        if atomics && (!caps.remote_atomics || config.read_depth == 0) {
             return Err(Error::Unsupported("RC atomic operations"));
         }
         if max_sge == 0 || max_sge > caps.max_sge {
@@ -168,13 +246,13 @@ impl Device {
         let depth = config
             .send_depth
             .checked_add(shared.map_or(config.receive_depth, |(_, depth)| depth))
-            .filter(|&v| v <= caps.max_cqe)
+            .filter(|&v| v <= caps.max_cq_entries)
             .ok_or(Error::Invalid("completion queue depth"))?;
         if config.psn > 0xff_ffff
             || config.send_depth == 0
             || config.receive_depth == 0
             || config.signal_interval == 0
-            || config.send_depth.max(config.receive_depth) > caps.max_wr
+            || config.send_depth.max(config.receive_depth) > caps.max_qp_wr
         {
             return Err(Error::Invalid("RC queue configuration"));
         }
@@ -196,9 +274,12 @@ impl Device {
             srq,
             srq_exposed: false,
             route: None,
+            caps: Default::default(),
             max_sge,
             atomics,
             windows: Default::default(),
+            #[cfg(feature = "cm")]
+            cm: None,
             #[cfg(feature = "tokio")]
             notifier: None,
             _permit: domain.reserve(Charge::Queue)?,
@@ -219,25 +300,23 @@ impl Device {
                 }
                 cq
             };
-            let (qp, qpn, sized) = api.qp(
-                pd,
-                cq,
-                cq,
-                sys::Creation {
-                    send_depth: config.send_depth,
-                    receive_depth: config.receive_depth,
-                    max_sge,
-                    srq: shared.map(|(handle, _)| handle),
-                    kind: if ud_key.is_some() {
-                        sys::ffi::IBV_QPT_UD
-                    } else {
-                        sys::ffi::IBV_QPT_RC
-                    },
+            let requested = sys::Creation {
+                send_depth: config.send_depth,
+                receive_depth: config.receive_depth,
+                max_sge,
+                max_inline_data,
+                srq: shared.map(|(handle, _)| handle),
+                kind: if ud_key.is_some() {
+                    sys::ffi::IBV_QPT_UD
+                } else {
+                    sys::ffi::IBV_QPT_RC
                 },
-            )?;
+            };
+            let (qp, qpn, caps_granted) = api.qp(pd, cq, cq, requested)?;
             r.qp = Some(qp);
-            if !sized {
-                return Err(Error::Unsupported("requested QP depth"));
+            r.caps = caps_granted;
+            if !requested.satisfied_by(caps_granted) {
+                return Err(Error::Unsupported("requested QP capabilities"));
             }
             let local = ConnectionParams {
                 qpn,
@@ -246,8 +325,8 @@ impl Device {
                 lid: port.lid,
                 gid: port.gid,
                 mtu: port.mtu,
-                initiator_depth: config.read_depth.min(caps.initiator),
-                responder_depth: config.read_depth.min(caps.responder),
+                initiator_depth: config.read_depth.min(caps.max_initiator_depth),
+                responder_depth: config.read_depth.min(caps.max_responder_depth),
             };
             local.validate(port.link)?;
             let access = sys::RC_READ_WRITE
@@ -272,6 +351,10 @@ impl Device {
     }
 }
 impl QueuePair {
+    /// The actual SQ, RQ and inline limits returned by this queue's provider.
+    pub fn capabilities(&self) -> Result<QueueCapabilities> {
+        Ok(self.owner.get()?.caps)
+    }
     /// Returns the local address, queue identity and limits to send to the peer.
     pub fn parameters(&self) -> ConnectionParams {
         self.local
@@ -299,7 +382,7 @@ impl QueuePair {
             return Err(Error::Invalid("selected route changed"));
         }
         let qp = data.qp.ok_or(Error::Closed)?;
-        data.srq_exposed = data.srq.is_some();
+        data.entering_rtr();
         if let Err(e) = data.api.connect(
             qp,
             sys::RcPath {
@@ -322,6 +405,31 @@ impl QueuePair {
             return Err(self.owner.rollback(e));
         }
         self.peer = Some(*peer);
+        Ok(())
+    }
+    /// Connect this INIT QP with the standard RDMA connection manager. Its PD, CQ,
+    /// memory registrations and data-plane API remain the ones selected at creation.
+    /// CM supplies the route and packet sequence numbers. The peer may use native CM.
+    #[cfg(feature = "cm")]
+    pub fn connect_cm(&mut self, address: std::net::SocketAddr) -> Result<()> {
+        self.unconnected()?;
+        let endpoint = sys::cm::Endpoint::create(address, false, false)?;
+        self.establish_cm(endpoint, false)
+    }
+    #[cfg(feature = "cm")]
+    pub(crate) fn establish_cm(
+        &mut self,
+        endpoint: sys::cm::Endpoint,
+        passive: bool,
+    ) -> Result<()> {
+        self.unconnected()?;
+        let data = self.owner.get_mut()?;
+        let connected = endpoint.establish_queue(data, self.local, passive);
+        // Retain the CM id even if a partially transitioned QP cannot be destroyed.
+        data.cm = Some(endpoint);
+        let (local, peer) = connected.map_err(|e| self.owner.rollback(e))?;
+        self.local = local;
+        self.peer = Some(peer);
         Ok(())
     }
     pub(crate) fn unconnected(&self) -> Result<()> {

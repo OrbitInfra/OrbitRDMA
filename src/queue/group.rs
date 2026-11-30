@@ -50,7 +50,7 @@ pub struct CompletionGroup {
 impl Device {
     pub fn completion_group(&self, capacity: u32) -> Result<CompletionGroup> {
         let d = self.domain()?;
-        if capacity == 0 || capacity > d.caps.max_cqe || capacity > i32::MAX as u32 {
+        if capacity == 0 || capacity > d.caps.max_cq_entries || capacity > i32::MAX as u32 {
             return Err(Error::Invalid("shared CQ depth"));
         }
         let (api, ctx, _) = d.native()?;
@@ -80,6 +80,14 @@ impl Device {
 }
 impl CompletionGroup {
     pub fn add(&mut self, config: QueueConfig) -> Result<QueueId> {
+        self.add_with_options(config, QueueOptions::default())
+    }
+    /// Add a shared-CQ member with negotiated scatter/gather and inline limits.
+    pub fn add_with_options(
+        &mut self,
+        config: QueueConfig,
+        options: QueueOptions,
+    ) -> Result<QueueId> {
         if self.fenced {
             return Err(Error::Closed);
         }
@@ -96,7 +104,7 @@ impl CompletionGroup {
         let mut queue =
             match self
                 .device
-                .create_qp(config, 1, false, None, None, Some(self.cq.clone()))
+                .create_qp(config, options, None, None, Some(self.cq.clone()))
             {
                 Err(e @ Error::Unquiesced { .. }) => {
                     self.fenced = true;
@@ -130,6 +138,9 @@ impl CompletionGroup {
             .filter(|m| m.id == id)
             .ok_or(Error::Invalid("stale shared CQ queue identity"))
     }
+    pub fn capabilities(&mut self, id: QueueId) -> Result<QueueCapabilities> {
+        self.member(id)?.queue.capabilities()
+    }
     pub fn parameters(&mut self, id: QueueId) -> Result<ConnectionParams> {
         Ok(self.member(id)?.queue.parameters())
     }
@@ -142,6 +153,20 @@ impl CompletionGroup {
         stream: &mut (impl std::io::Read + std::io::Write),
     ) -> Result<()> {
         self.member(id)?.queue.connect_over(stream)
+    }
+    #[cfg(feature = "cm")]
+    pub fn connect_cm(&mut self, id: QueueId, address: std::net::SocketAddr) -> Result<()> {
+        if self.fenced {
+            return Err(Error::Closed);
+        }
+        self.member(id)?.queue.connect_cm(address)
+    }
+    #[cfg(feature = "cm")]
+    pub fn accept_cm(&mut self, id: QueueId, listener: &mut crate::cm::CmListener) -> Result<()> {
+        if self.fenced {
+            return Err(Error::Closed);
+        }
+        listener.accept_queue(&mut self.member(id)?.queue)
     }
     pub fn submit_one(
         &mut self,
@@ -157,6 +182,14 @@ impl CompletionGroup {
             Ok(m) => m.queue.submit_one(request),
             Err(error) => Err(RejectedOne { error, request }),
         }
+    }
+    /// Post a signaled inline SEND on the selected member. The group owns its SQ
+    /// reservation until progress routes a matching CQE or the member is drained.
+    pub fn send_inline(&mut self, id: QueueId, bytes: &[u8]) -> Result<crate::InlineSubmission> {
+        if self.fenced {
+            return Err(Error::Closed);
+        }
+        self.member(id)?.queue.send_inline(bytes)
     }
     /// Poll and route all CQEs by native QPN and process-unique WR identity.
     pub fn progress(&mut self) -> Result<usize> {

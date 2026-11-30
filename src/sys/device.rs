@@ -1,23 +1,10 @@
 //! Adapted from OrbiTE's sys/device.rs. Open the selected device before releasing the list.
 use super::*;
-use crate::{Link, Port};
+use crate::{DeviceCapabilities, Link, Port};
 
 pub(crate) type Context = Handle<ffi::ibv_context>;
 pub(crate) type Pd = Handle<ffi::ibv_pd>;
 
-#[derive(Clone, Copy)]
-pub(crate) struct Caps {
-    pub ports: u8,
-    pub max_wr: u32,
-    pub max_sge: u32,
-    pub max_read_sge: u32,
-    pub max_srq_wr: u32,
-    pub atomics: bool,
-    pub max_cqe: u32,
-    pub initiator: u8,
-    pub responder: u8,
-    pub windows: bool,
-}
 impl Native {
     pub(crate) fn open(&self, name: &OsStr) -> RdmaResult<Context> {
         let list = self.list().map_err(Error::DeviceList)?;
@@ -33,24 +20,24 @@ impl Native {
         }
         Err(Error::DeviceNotFound(name.to_owned()))
     }
-    pub(crate) fn caps(&self, ctx: Context) -> RdmaResult<Caps> {
+    pub(crate) fn caps(&self, ctx: Context) -> RdmaResult<DeviceCapabilities> {
         let mut attr = ffi::ibv_device_attr::default();
         // SAFETY: the context is live; attr is writable at the system-header size.
         check("ibv_query_device", unsafe {
             (self.ibv_query_device)(ctx.0.as_ptr(), &mut attr)
         })?;
         let depth = |v: i32| v.clamp(0, i32::from(u8::MAX)) as u8;
-        Ok(Caps {
-            ports: attr.phys_port_cnt,
-            max_wr: attr.max_qp_wr.max(0) as u32,
+        Ok(DeviceCapabilities {
+            physical_ports: attr.phys_port_cnt,
+            max_qp_wr: attr.max_qp_wr.max(0) as u32,
             max_sge: attr.max_sge.max(0) as u32,
             max_read_sge: attr.max_sge_rd.max(0) as u32,
             max_srq_wr: attr.max_srq_wr.max(0) as u32,
-            atomics: attr.atomic_cap != ffi::IBV_ATOMIC_NONE,
-            max_cqe: attr.max_cqe.max(0) as u32,
-            initiator: depth(attr.max_qp_init_rd_atom),
-            responder: depth(attr.max_qp_rd_atom),
-            windows: attr.device_cap_flags & ffi::IBV_DEVICE_MEM_WINDOW_TYPE_2B != 0,
+            remote_atomics: attr.atomic_cap != ffi::IBV_ATOMIC_NONE,
+            max_cq_entries: attr.max_cqe.max(0) as u32,
+            max_initiator_depth: depth(attr.max_qp_init_rd_atom),
+            max_responder_depth: depth(attr.max_qp_rd_atom),
+            type_2b_windows: attr.device_cap_flags & ffi::IBV_DEVICE_MEM_WINDOW_TYPE_2B != 0,
         })
     }
     pub(crate) fn port(&self, ctx: Context, number: u8, index: u8) -> RdmaResult<Port> {

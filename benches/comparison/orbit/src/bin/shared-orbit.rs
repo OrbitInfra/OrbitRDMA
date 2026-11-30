@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#[path = "shared-orbit/inline.rs"]
+mod inline;
 #[path = "../../../shared.rs"]
 mod shared;
 
@@ -63,11 +65,19 @@ fn main() -> Result {
     let mut group = device.completion_group(cfg.capacity() as u32)?;
     let mut queues = Vec::new();
     for _ in 0..cfg.qps {
-        let id = group.add(QueueConfig {
+        let config = QueueConfig {
             send_depth: cfg.depth as u32,
             receive_depth: cfg.rx_depth() as u32,
             ..QueueConfig::new(0)
-        })?;
+        };
+        let id = if cfg!(feature = "inline-send") {
+            group.add_with_options(
+                config,
+                orbit_rdma::QueueOptions::default().with_inline_data(cfg.bytes as u32),
+            )?
+        } else {
+            group.add(config)?
+        };
         let local = group.parameters(id)?;
         let (qpn, lid, gid) = shared::peer(&mut socket, local.qpn, local.lid, local.gid)?;
         group.connect(
@@ -80,6 +90,24 @@ fn main() -> Result {
             },
         )?;
         queues.push(id);
+    }
+    if cfg!(feature = "inline-send") {
+        let mut sender = inline::InlineOrbit {
+            cfg: &cfg,
+            group: &mut group,
+            queues: &queues,
+            buffers: (0..cfg.qps * cfg.depth)
+                .map(|s| cfg.send_buffer(s % cfg.qps))
+                .collect(),
+            pending: (0..cfg.qps)
+                .map(|_| VecDeque::with_capacity(cfg.depth))
+                .collect(),
+        };
+        shared::send(&cfg, &mut sender, &mut socket)?;
+        group.close()?;
+        drop(group);
+        device.close()?;
+        return Ok(());
     }
     let mut memory = Vec::new();
     for slot in 0..cfg.qps * cfg.depth {

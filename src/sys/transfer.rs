@@ -546,38 +546,52 @@ pub unsafe fn poll_batch(
     Ok(batch.len)
 }
 
+pub(crate) enum SendSource<'a> {
+    Registered(&'a crate::memory::Loan, u32),
+    Inline(&'a [u8]),
+}
+
 impl Native {
-    /// A signaled single-SGE RC SEND. The acquired loan supplies the validated
-    /// range and stays with the QP for every possibly accepted receipt.
+    /// A signaled single-SGE RC SEND. Registered data uses its loan's lkey.
+    /// Inline data carries IBV_SEND_INLINE for the full duration of the slice borrow.
     #[inline]
     pub(crate) fn post_rc_send(
         &self,
         qp: Qp,
         id: u64,
-        loan: &crate::memory::Loan,
-        length: u32,
+        source: SendSource<'_>,
         fence: bool,
     ) -> RdmaResult<PostReceipt> {
         let qp = qp.0.as_ptr();
         // SAFETY: the owning queue retains this QP and its provider context.
         let submit = unsafe { (*(*qp).context).ops.post_send };
         let submit = submit.ok_or(Error::Unsupported("ibv_post_send"))?;
-        let mut sge = ffi::ibv_sge {
-            addr: loan.address(),
-            length,
-            lkey: super::local_key(loan.mr()),
+        let (addr, length, lkey, source_flags) = match source {
+            SendSource::Registered(loan, length) => {
+                (loan.address(), length, super::local_key(loan.mr()), 0)
+            }
+            SendSource::Inline(bytes) => (
+                bytes.as_ptr() as usize as u64,
+                u32::try_from(bytes.len()).map_err(|_| Error::Invalid("inline length"))?,
+                0,
+                ffi::IBV_SEND_INLINE,
+            ),
         };
+        let mut sge = ffi::ibv_sge { addr, length, lkey };
         let mut wr = ffi::ibv_send_wr {
             wr_id: id,
             sg_list: &mut sge,
             num_sge: 1,
             opcode: ffi::IBV_WR_SEND,
-            send_flags: ffi::IBV_SEND_SIGNALED | if fence { ffi::IBV_SEND_FENCE } else { 0 },
+            send_flags: source_flags
+                | ffi::IBV_SEND_SIGNALED
+                | if fence { ffi::IBV_SEND_FENCE } else { 0 },
             ..Default::default()
         };
         let mut bad = std::ptr::null_mut();
         // SAFETY: the WR and SGE are live for the synchronous post and the queue
-        // retains the loan for any possible DMA beyond the return.
+        // retains any registered loan beyond return. An inline WR copies the caller's
+        // bytes during this call; an accepted inline WR never DMAs from the source.
         let code = unsafe { submit(qp, &mut wr, &mut bad) };
         Ok(PostReceipt::receipt(code, bad, std::slice::from_ref(&wr)))
     }

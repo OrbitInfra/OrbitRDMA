@@ -128,12 +128,15 @@ static int data_send(struct test_qp *q, struct ibv_send_wr *wr, struct ibv_send_
             return bad_style == 3 ? 0 : ENOMEM;
         }
         struct ibv_sge *s = wr->sg_list;
-        if (q->stage != 3 || wr->num_sge < 1 || wr->num_sge > 8 || !valid_sge(q, s) ||
-            (wr->send_flags & ~(IBV_SEND_SIGNALED | IBV_SEND_FENCE))) {
+        int inlined = (wr->send_flags & IBV_SEND_INLINE) != 0;
+        if (q->stage != 3 || wr->num_sge < 1 || wr->num_sge > 8 ||
+            (inlined && (wr->opcode != IBV_WR_SEND || wr->num_sge != 1 || !s ||
+                         !s->addr || s->length > q->max_inline_data)) ||
+            (wr->send_flags & ~(IBV_SEND_SIGNALED | IBV_SEND_FENCE | IBV_SEND_INLINE))) {
             *bad = wr;
             return EINVAL;
         }
-        for (int i = 0; i < wr->num_sge; ++i) if (!valid_sge(q, &wr->sg_list[i])) {
+        for (int i = 0; i < wr->num_sge; ++i) if (!inlined && !valid_sge(q, &wr->sg_list[i])) {
             *bad = wr; return EINVAL;
         }
         if (wr->num_sge > 1 && !is("manual")) { *bad = wr; return EOPNOTSUPP; }
@@ -164,6 +167,7 @@ static int data_send(struct test_qp *q, struct ibv_send_wr *wr, struct ibv_send_
             *bad = wr;
             return EINVAL;
         }
+        if (inlined) event("inline");
         event("sq_wr");
         if (wr->send_flags & IBV_SEND_SIGNALED)
             event("signaled");
@@ -189,7 +193,7 @@ static int data_send(struct test_qp *q, struct ibv_send_wr *wr, struct ibv_send_
             } else
                 memcpy((void *)(uintptr_t)s->addr, (const void *)(uintptr_t)address, s->length);
         }
-        if (wc.status || (wr->send_flags & IBV_SEND_SIGNALED))
+        if (!is("delay_inline") && (wc.status || (wr->send_flags & IBV_SEND_SIGNALED)))
             enqueue(cq, wc);
     }
     return 0;
