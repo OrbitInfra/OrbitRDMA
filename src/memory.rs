@@ -195,7 +195,7 @@ impl Device {
         let domain = self.domain()?;
         let (api, _, pd) = domain.native()?;
         let bind = permissions != Permissions::Local;
-        if bind && !domain.caps.windows {
+        if bind && !domain.caps.type_2b_windows {
             return Err(Error::Unsupported("type 2B memory windows"));
         }
         let permit = domain.reserve(Charge::Region(buffer.len))?;

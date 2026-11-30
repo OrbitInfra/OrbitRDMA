@@ -142,7 +142,7 @@ impl SharedReceiveQueue {
             length,
             affects_peer: false,
             state: state.clone(),
-            loan,
+            backing: PayloadBacking::Registered { _loan: loan },
             extra: Vec::new(),
         });
         Ok(SingleSubmission {

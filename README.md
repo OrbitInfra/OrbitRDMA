@@ -2,7 +2,7 @@
 
 OrbitRDMA is a Rust library for moving bytes between registered host buffers over Linux RDMA. It supports one-sided READ/WRITE and two-sided SEND/RECV on reliable connected (RC) queue pairs. The application chooses its control channel and decides which ranges to expose.
 
-The standalone Cargo package is `orbit-rdma`, imported as `orbit_rdma`. Version `0.3.0` exposes standard dma-buf registration independently of mlx5. [Development plan](docs/development-plan.md#delivery-order)
+The standalone Cargo package is `orbit-rdma`, imported as `orbit_rdma`. The `0.3.0` release exposes standard dma-buf registration independently of mlx5. Negotiated capabilities, inline SEND and CM establishment for owned QPs below are available in the development checkout after that release. [Development plan](docs/development-plan.md#delivery-order)
 
 ## Try device discovery
 
@@ -38,6 +38,30 @@ fn connect_peer(device: &Device, psn: u32, control: &mut TcpStream) -> Result<Qu
 The application establishes peer identity and sets stream deadlines. After a failed or interrupted exchange, start a handshake on a fresh stream. To keep an existing control protocol, exchange `qp.parameters()` and call `qp.connect(&peer)` (also available in 0.1.2). `orbit-rdma` also provides `RemoteDescriptor::to_bytes` and `from_bytes` for the 25-byte window records used by the 0.1.2 example. Publish a descriptor only after bind completion and coordinate remote use before revocation. [Two-process consumer](tests/package/host_peer.rs)
 
 `Device::register` accepts an owned `HostBuffer`. Use `HostBuffer::from_vec` to transfer a vector without copying, or `unsafe HostBuffer::from_external` to hand the crate an exclusive, stable host-memory loan. A local `read` or `write` guard keeps its registration alive. Overlapping reads can coexist. An overlapping writer or early deregistration returns `Error::Busy`.
+
+### Device and queue capabilities
+
+`Device::capabilities()` reports the device's WR, CQ and scatter/gather limits, RDMA READ depths, remote atomic support and type-2B window support. Use `Device::port()` for the selected link, GID and active MTU. With the optional `dmabuf` feature, `provider::dmabuf_verb()` reports availability of the system entry point. Import of a particular export FD is decided by registration on the chosen PD. [Registration and platform support](#platform-and-project-boundary)
+
+```rust
+use orbit_rdma::{Device, Error, QueueConfig, QueueOptions, QueuePair};
+
+fn control_queue(d: &Device) -> Result<QueuePair, Error> {
+    let options = QueueOptions::default().with_inline_data(64);
+    let q = d.queue_pair_with_options(QueueConfig::new(0), options)?;
+    let granted = q.capabilities()?;
+    assert!(granted.max_inline_data >= 64);
+    Ok(q)
+}
+```
+
+The creation call checks the requested minimum and unwinds the native resources on an undersized grant. A failed native unwind returns `Error::Unquiesced` and retains its dependencies. A provider may grant more than requested, even when the requested inline capacity was zero. Registered operations still use the configured queue depths, scatter/gather limit and PD budgets. For a shared CQ, use `CompletionGroup::add_with_options` and `capabilities(id)`.
+
+### Connect an owned QP with RDMA-CM
+
+Enable `cm` and supply the numeric address of a reachable RDMA interface. On the active side, call `qp.connect_cm(address)?`. On the passive side, bind a `cm::CmListener` and call `listener.accept_queue(&mut qp)?`. With shared CQs use `group.connect_cm(id, address)?` and `group.accept_cm(id, &mut listener)?`. CM negotiates the packet sequence numbers, path MTU and READ depths. A route that resolves to a different device, port or source GID is rejected. After connection, both peers submit on their original QPs, with their original CQs, registered buffers and completion receipts. These blocking calls use the standard external-QP CM protocol without application private data. [CM queues example](tests/package/cm_queue_peer.rs)
+
+An accepted connection is ready after CM reports `ESTABLISHED` for that endpoint. If a peer sends immediately and allows few receiver-not-ready retries, pre-post receives on a shared receive queue before connecting its QP, or have the receiving application signal when its receive buffers are posted.
 
 ## Keep a connection open across windows
 
@@ -86,6 +110,10 @@ Drive the QP with `progress()`, or call `op.wait_until(&mut qp, deadline)`. A ti
 
 For a busy-polling RC sender, `qp.send_and_poll(range)` posts one signaled SEND. It polls once when the QP owns its CQ, has no earlier payload requests, and has neither a shared receive queue nor attached windows. Otherwise it returns a tracked submission after posting. `PolledSend::Completed(c)` returns the range on that SEND's successful local completion. A write to the range still requires every overlapping reader, including SENDs on other QPs, to finish. The peer can still be processing the message. `PolledSend::Tracked { submission, progress_error }` preserves the operation on a delayed CQE, an ambiguous post, or a polling error. Inspect the status and drive the queue or close it to drain. After retirement, the next SEND can take the same `Completion::buffer` again. Each post acquires a fresh DMA loan for the bytes.
 
+### Reuse a short message immediately
+
+`qp.send_inline(&bytes)?` and `group.send_inline(id, &bytes)?` copy a nonempty message into one signaled SEND. The source slice may be overwritten or dropped when the call returns, including after an uncertain post. The queue retains its SQ slot and in-flight byte charge until a valid completion or successful drain. Inspect `InlineSubmission::status` for posting and `completion()?` after driving the queue for physical retirement. Unknown posts still have a receipt. Dropping the receipt preserves the reservation. Oversized messages fail before submission. Applications can choose registered SEND when they need a larger payload. Local completion and an application's peer acknowledgement have separate meanings. [Verbs inline lifetime](https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/man/ibv_post_send.3)
+
 ## Wait with Tokio
 
 The optional `tokio` Cargo feature supports asynchronous clients. It adds `connect_over_async` for an existing asynchronous stream, `QueuePair::wait_for_progress_async` for CQ progress (including window changes), and `Operation::wait_async` for one posted transfer. Enable I/O on the Tokio runtime.
@@ -111,7 +139,7 @@ A waiter polls the CQ, arms it and polls again before sleeping. The first wait t
 | Remote atomic updates | Enable `atomic_queue_pair`, expose an `AtomicWindow`, and call `submit_atomic` with fetch-add or compare/swap. The result range holds the old 64-bit value. Hardware must support atomics. A failed or uncertain atomic must not be replayed automatically. |
 | Multiple QPs | `completion_group` reserves bounded capacity on one CQ and dispatches completions by QPN and WR identity. `shared_receive_queue` posts a common receive pool that several RC QPs can consume. The two mechanisms can be used independently. |
 | Unreliable datagrams | `datagram_queue` sets a destination address handle and QKey. Receive buffers reserve 40 bytes for the GRH. `Operation::datagram` reports the source QPN and payload length. Send completion permits local reuse. Application protocols supply any required delivery confirmation. |
-| Standard connection management | The optional `cm` feature uses the system `librdmacm.so.1` for address resolution, listen, accept and connect. `CmConnection` offers a simple, one-outstanding-message SEND/RECV API with owned buffers. Install the rdma-core CM headers when building that feature. The owned RC hot path reuses registered memory. |
+| Standard connection management | The optional `cm` feature uses the system `librdmacm.so.1` for address resolution, listen, accept and connect. `CmConnection` offers a simple, one-outstanding-message SEND/RECV API with owned buffers. Install the rdma-core CM headers when building that feature. Use `connect_cm` or `accept_queue` to establish an owned RC QP with reusable registered memory and multiple requests in flight. |
 
 The [two-process advanced example](tests/package/advanced_peer.rs) checks scatter/gather, immediates, atomic return values, independent QPs sharing a CQ or SRQ, and datagram payloads. The [CM example](tests/package/cm_peer.rs) establishes a connection over an RDMA-capable interface and checks a ping and pong. The [comparison harness](benches/comparison/README.md) measures QD1 and QD32 on the chosen host.
 
@@ -183,6 +211,13 @@ for tc in stable 1.85.0; do
     cargo +"$tc" build --locked --features tokio --example async_peer
     bash tests/peer-loopback.sh target/debug/examples/async_peer orbit_rxe 1 1 50
 done
+```
+
+For the CM checks, also pass `/dev/infiniband/rdma_cm` into Docker. Select a local RDMA-interface IP for `ORBITRDMA_CONTROL_HOST`. The example runs two QPs sharing a CQ and a separate RC QP that grants a window and checks a one-sided READ and WRITE. The provider needs type-2B windows and at least eight inline bytes for this example.
+
+```sh
+cargo build --locked --features cm --example cm_queue_peer
+ORBITRDMA_CONTROL_HOST="$RDMA_IPV4" bash tests/peer-loopback.sh target/debug/examples/cm_queue_peer orbit_rxe 1 1 20
 ```
 
 ## License and provenance

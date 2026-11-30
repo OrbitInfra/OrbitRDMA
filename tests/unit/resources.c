@@ -25,6 +25,7 @@ struct receive_slot {
 struct test_qp {
     struct ibv_qp qp;
     int stage;
+    uint32_t max_inline_data;
     uint32_t peer;
     struct test_qp *next_qp;
     struct receive_slot receives[128];
@@ -448,6 +449,10 @@ struct ibv_qp *ibv_create_qp(struct ibv_pd *p, struct ibv_qp_init_attr *a) {
     struct test_qp *q = calloc(1, sizeof(*q));
     if (!q)
         return NULL;
+    if (a->cap.max_inline_data) {
+        a->cap.max_inline_data = is("short_inline") ? 3 : 64;
+        q->max_inline_data = a->cap.max_inline_data;
+    }
     q->qp.context = p->context;
     q->qp.pd = p;
     q->qp.qp_type = a->qp_type;
@@ -509,11 +514,17 @@ int ibv_modify_qp(struct ibv_qp *base, struct ibv_qp_attr *a, int mask) {
     case IBV_QPS_INIT:
         if (event("init"))
             return EIO;
-        if (q->stage ||
+#ifdef ORBITRDMA_CM_TEST
+        int refresh = q->stage == 1;
+#else
+        int refresh = 0;
+#endif
+        if ((q->stage && !refresh) ||
             mask != (IBV_QP_STATE | IBV_QP_PKEY_INDEX | IBV_QP_PORT | IBV_QP_ACCESS_FLAGS) ||
             (a->qp_access_flags & ~IBV_ACCESS_REMOTE_ATOMIC) != (is("shared_cqs") ? IBV_ACCESS_REMOTE_READ : (IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_WRITE)) ||
             !a->port_num || a->pkey_index)
             return EINVAL;
+        if (refresh) return 0; /* CM refreshes INIT before RTR. */
         break;
     case IBV_QPS_RTR:
         if (event("rtr"))
@@ -621,3 +632,7 @@ int ibv_get_async_event(struct ibv_context *c, struct ibv_async_event *e) {
     return ENOSYS;
 }
 void ibv_ack_async_event(struct ibv_async_event *e) { (void)e; }
+
+#ifdef ORBITRDMA_CM_TEST
+#include "cm_fixture.h"
+#endif

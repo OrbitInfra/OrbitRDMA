@@ -23,12 +23,24 @@ pub(crate) struct RcPath {
     pub hop_limit: u8,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Creation {
     pub send_depth: u32,
     pub receive_depth: u32,
     pub max_sge: u32,
+    pub max_inline_data: u32,
     pub srq: Option<shared::Srq>,
     pub kind: u32,
+}
+
+impl Creation {
+    pub(crate) fn satisfied_by(self, caps: crate::QueueCapabilities) -> bool {
+        caps.max_send_wr >= self.send_depth
+            && caps.max_send_sge >= self.max_sge
+            && caps.max_inline_data >= self.max_inline_data
+            && (self.srq.is_some()
+                || (caps.max_recv_wr >= self.receive_depth && caps.max_recv_sge >= self.max_sge))
+    }
 }
 
 impl Native {
@@ -67,11 +79,12 @@ impl Native {
         send: Cq,
         receive: Cq,
         config: Creation,
-    ) -> RdmaResult<(Qp, u32, bool)> {
+    ) -> RdmaResult<(Qp, u32, crate::QueueCapabilities)> {
         let Creation {
             send_depth,
             receive_depth,
             max_sge,
+            max_inline_data,
             srq,
             kind,
         } = config;
@@ -85,7 +98,7 @@ impl Native {
                 max_recv_wr: receive_depth,
                 max_send_sge: max_sge,
                 max_recv_sge: max_sge,
-                ..Default::default()
+                max_inline_data,
             },
             ..Default::default()
         };
@@ -99,17 +112,20 @@ impl Native {
         Ok((
             qp,
             qpn,
-            init.cap.max_send_wr >= send_depth
-                && (srq.is_some() || init.cap.max_recv_wr >= receive_depth)
-                && init.cap.max_send_sge >= max_sge
-                && (srq.is_some() || init.cap.max_recv_sge >= max_sge),
+            crate::QueueCapabilities {
+                max_send_wr: init.cap.max_send_wr,
+                max_recv_wr: init.cap.max_recv_wr,
+                max_send_sge: init.cap.max_send_sge,
+                max_recv_sge: init.cap.max_recv_sge,
+                max_inline_data: init.cap.max_inline_data,
+            },
         ))
     }
     fn modify_raw(&self, qp: Qp, mut attr: ffi::ibv_qp_attr, mask: u32) -> c_int {
         // SAFETY: the unique queue owner selects the legal mask and serializes native changes.
         unsafe { (self.ibv_modify_qp)(qp.0.as_ptr(), &mut attr, mask as c_int) }
     }
-    fn modify(
+    pub(super) fn modify(
         &self,
         qp: Qp,
         attr: ffi::ibv_qp_attr,

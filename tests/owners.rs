@@ -1,9 +1,14 @@
 #[cfg(feature = "tokio")]
 #[path = "unit/async_progress.rs"]
 mod async_progress;
+#[cfg(feature = "cm")]
+#[path = "unit/cm_owned.rs"]
+mod cm_owned;
 #[cfg(feature = "dmabuf")]
 #[path = "unit/dmabuf.rs"]
 mod dmabuf;
+#[path = "unit/inline.rs"]
+mod inline;
 #[path = "support/provider.rs"]
 mod provider;
 #[path = "unit/shared_windows.rs"]

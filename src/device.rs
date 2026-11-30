@@ -35,6 +35,24 @@ pub struct Port {
     /// Verbs MTU encoding (1 through 5 for 256 through 4096 bytes).
     pub mtu: u8,
 }
+/// Limits advertised by the selected verbs device, before per-QP negotiation.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceCapabilities {
+    pub physical_ports: u8,
+    pub max_qp_wr: u32,
+    pub max_sge: u32,
+    /// Maximum local scatter/gather entries for one RDMA READ.
+    pub max_read_sge: u32,
+    pub max_srq_wr: u32,
+    pub remote_atomics: bool,
+    pub max_cq_entries: u32,
+    /// Maximum concurrent outbound RDMA READ or atomic operations per RC QP.
+    pub max_initiator_depth: u8,
+    /// Maximum concurrent inbound RDMA READ or atomic operations per RC QP.
+    pub max_responder_depth: u8,
+    pub type_2b_windows: bool,
+}
 /// Admission limits for one protection domain, including quarantined resources.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -77,6 +95,7 @@ pub struct Usage {
 pub(crate) enum Charge {
     SharedReceiveQueue,
     SharedCompletionQueue,
+    InlineSend(usize),
     Payload { bytes: usize, receive: bool },
     Queue,
     Region(usize),
@@ -118,6 +137,10 @@ impl Drop for Permit {
                     u.send_requests -= 1;
                 }
             }
+            Charge::InlineSend(bytes) => {
+                u.send_requests -= 1;
+                u.in_flight_bytes -= bytes;
+            }
             Charge::Queue => u.queue_pairs -= 1,
             Charge::SharedReceiveQueue => shared.receive_queues -= 1,
             Charge::SharedCompletionQueue => shared.completion_queues -= 1,
@@ -143,7 +166,7 @@ impl Cleanup for DeviceData {
 }
 pub(crate) struct Domain {
     owner: Owner<DeviceData>,
-    pub caps: sys::Caps,
+    pub caps: DeviceCapabilities,
     pub port: Port,
     ledger: Arc<Mutex<Ledger>>,
     limits: Limits,
@@ -175,6 +198,10 @@ impl Domain {
                 } else {
                     u.send_requests += 1;
                 }
+            }
+            Charge::InlineSend(bytes) if bytes <= l.in_flight_bytes - u.in_flight_bytes => {
+                u.send_requests += 1;
+                u.in_flight_bytes += bytes;
             }
             Charge::SharedCompletionQueue
                 if u.queue_pairs + shared.receive_queues + shared.completion_queues
@@ -241,7 +268,7 @@ impl Device {
         });
         let selection = (|| {
             let caps = api.caps(ctx)?;
-            if number > caps.ports {
+            if number > caps.physical_ports {
                 return Err(Error::Invalid("port number"));
             }
             let port = api.port(ctx, number, gid_index)?;
@@ -265,6 +292,10 @@ impl Device {
     }
     pub(crate) fn domain(&self) -> Result<&Arc<Domain>> {
         self.inner.as_ref().ok_or(Error::Closed)
+    }
+    /// Device-wide verbs limits. See [`crate::QueuePair::capabilities`] for a specific queue.
+    pub fn capabilities(&self) -> Result<DeviceCapabilities> {
+        Ok(self.domain()?.caps)
     }
     pub fn port(&self) -> Result<Port> {
         Ok(self.domain()?.port)
