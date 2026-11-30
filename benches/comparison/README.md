@@ -27,3 +27,77 @@ BENCH_BIN_DIR="$CARGO_TARGET_DIR/release" python3 benches/comparison/run.py 24 \
 `send` selects a fresh range and uses the ordinary submit/progress/reclaim loop. `send_polled` selects the same range inside the timer and calls `send_and_poll`. `send_reuse` gives the previous completion's range back to the next SEND. All three include the DMA loan, its retirement, and a successful byte-count check in the timed interval. The receiver uses the ordinary RECV path in all three modes.
 
 Build both callers a second time with `--features send-stages` (and `single` for OrbitRDMA) to time submit, CQ progress and reclaim separately. Stage timestamps perturb the run. Use ordinary release builds for end-to-end comparisons. When benchmarking a published OrbitRDMA version, set the Orbit caller's dependency to the exact registry version, resolve its lockfile, and check the registry checksum.
+
+## Continuous SENDs on a shared CQ
+
+Each sender uses one RC QP per lane and one poller for a single physical CQ.
+Compare OrbitRDMA's public `CompletionGroup` to Rust `ibverbs` 0.9.2 with
+the same `shared-verbs` receiver binary in every run. Each SEND is signaled.
+The client refills retired slots in the same round-robin QP order for both senders, without a per-message TCP handshake. One
+CQ poll can return up to 32 completions. With four QPs at depth 16, the
+64-slot sender checks that it refilled while other sends were outstanding.
+These are ordinary SENDs. OrbiTE's fenced grant protocol has a separate ACK.
+
+On a Linux Docker host configured for RXE, pass the RDMA device to the
+container, use host networking and allow sufficient locked memory. The
+reference wrapper uses port 1. Choose active matching Ethernet GIDs; the
+defaults are `BENCH_DEVICE=orbit_rxe` and `BENCH_GID=1`.
+
+```bash
+for tc in stable 1.85.0; do
+    for impl in verbs orbit; do
+        cargo +"$tc" build --locked --release \
+            --manifest-path "benches/comparison/$impl/Cargo.toml" \
+            --bin "shared-$impl" --target-dir "/tmp/shared-$tc"
+    done
+done
+python3 benches/comparison/shared_load.py \
+    --build stable=/tmp/shared-stable/release --build 1.85.0=/tmp/shared-1.85.0/release \
+    --rounds 8 --out /tmp/shared-cq-results
+```
+
+The runner chooses two different available CPUs, or accepts `--cpus RX TX`.
+It rotates workloads and alternates the order of the two senders within each
+paired round. The default matrix measures 64 B, 4 KiB and 1 MiB with QP
+count × sender depth 1×1, 1×8, 4×1, 4×8 and 4×16. Warmup and measured phases
+each drain once at their boundary. The receiver preposts two slots per sender
+slot, verifies QP, work ID, receive length, sequence, every payload byte and
+both guards before recycling each slot. The payload body alternates on every
+reuse of a receive slot. Both senders use the same registered-buffer layout.
+
+`samples.jsonl` holds one record per process pair and `summary.json` reports
+medians across pairs. Latency runs from the start of submission (including
+stamping the sequence in the slot) to application observation of a matching
+local completion. Payload throughput and completions per second use sender
+wall time. OrbitRDMA routes the shared CQEs and the caller reclaims its per-QP operation handles. The reference checks the QPN, WR ID, status and opcode directly in the CQ batch. Completions per sender CPU-second use Linux thread runtime;
+receiver CPU time is also recorded. The mean and peak outstanding SENDs,
+time with two or more QPs outstanding, and the share of refills with pending
+SENDs describe software-visible work. They do not measure packets simultaneously
+on the wire. End-to-end OrbiTE ACK latency and NIC line rate require their own runs.
+
+For a separate diagnostic, rebuild the two senders with `--features send-stages`
+in a different output directory. Pass `--stages --receiver PATH` to the driver,
+using the original receiver. The extra clocks report submission (including the
+slot stamp) and shared CQ poll, dispatch and reclaim per completed SEND. Use
+the uninstrumented binaries for throughput and tail-latency comparisons.
+
+### Docker Soft-RoCE measurements on 2026-11-30
+
+On one Debian 12 arm64 VM (Linux 6.1.0-57, rdma-core 44.0-2, active MTU 1024),
+four QPs at depth 16 kept about 46–49 SENDs outstanding on average. The sender
+refilled while other work remained outstanding in every measured refill in
+these runs. Each cell below is the median of eight within-round ratios of
+OrbitRDMA throughput to ibverbs 0.9.2. All runs used the same receiver and
+round-robin refill order. Ratios near 1 varied across rounds.
+
+| Payload | Rust 1.100.1 | Rust 1.85.0 |
+| --- | ---: | ---: |
+| 64 B | 0.844 | 0.818 |
+| 4 KiB | 0.926 | 0.937 |
+| 1 MiB | 1.004 | 0.989 |
+
+At 64 B, the diagnostic runs attributed an additional 201 ns (stable) and
+221 ns (1.85) per SEND to the submission interval, and 63 ns and 64 ns to
+polling, dispatch and reclaim. These are medians of paired differences. The
+submission interval includes the checked buffer update, DMA loan and provider
+call. Runs on physical NICs and OrbiTE protocol ACKs require separate evidence.

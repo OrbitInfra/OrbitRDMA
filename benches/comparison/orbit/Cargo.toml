@@ -2,6 +2,7 @@
 name = "bench-orbit"
 version = "0.0.0"
 edition = "2024"
+default-run = "bench-orbit"
 
 [dependencies]
 orbit-rdma = { path = "../../..", features = ["tokio"] }
