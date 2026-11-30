@@ -18,8 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install verbs headers and compiler
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc clang libclang-dev libibverbs-dev librdmacm-dev binutils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc clang libclang-dev libibverbs-dev librdmacm-dev binutils cmake pkg-config libnl-3-dev libnl-route-3-dev
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
       - name: CPU tests and packaged consumer
         run: bash tests/cpu.sh
+      - name: Build shared-CQ comparison callers
+        run: |
+          for impl in orbit verbs; do
+            cargo check --locked --manifest-path "benches/comparison/$impl/Cargo.toml" --bin "shared-$impl"
+          done

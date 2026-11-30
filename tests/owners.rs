@@ -1,6 +1,9 @@
 #[cfg(feature = "tokio")]
 #[path = "unit/async_progress.rs"]
 mod async_progress;
+#[cfg(feature = "dmabuf")]
+#[path = "unit/dmabuf.rs"]
+mod dmabuf;
 #[path = "support/provider.rs"]
 mod provider;
 #[path = "unit/shared_windows.rs"]

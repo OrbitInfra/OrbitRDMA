@@ -233,13 +233,8 @@ pub unsafe extern "C" fn create(
         return libc::EINVAL;
     }
     // SAFETY: this is the active, local-only parent MR in this exact device PD.
-    let parent = unsafe { &*m.mr.cast::<ffi::ibv_mr>() };
-    if parent.pd.cast() != h.pd
-        || addr
-            .checked_sub(parent.addr as u64)
-            .and_then(|n| n.checked_add(length.into()))
-            .is_none_or(|end| end > parent.length as u64)
-    {
+    let parent = unsafe { &*m.mr.as_raw().cast::<ffi::ibv_mr>() };
+    if parent.pd.cast() != h.pd || !m.mr.covers(addr, length as usize, parent.length) {
         return libc::EINVAL;
     }
     let inbox = create_command(

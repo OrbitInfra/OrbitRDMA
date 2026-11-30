@@ -10,6 +10,7 @@ cargo test --locked --all-targets
 cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo test --locked --features tokio --all-targets
 cargo test --locked --features provider
+cargo test --locked --features dmabuf
 cargo test --locked --all-features
 cargo test --locked --doc
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features

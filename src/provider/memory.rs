@@ -1,9 +1,10 @@
 use super::*;
-/// Optional rdma-core dma-buf registration entry point. The caller owns the export FD.
-#[cfg(feature = "mlx5")]
+/// Standard rdma-core dma-buf registration ABI. The caller owns the export FD.
+#[cfg(feature = "dmabuf")]
 pub type DmaBufVerb =
     unsafe extern "C" fn(*mut c_void, u64, usize, u64, c_int, c_int) -> *mut c_void;
-#[cfg(feature = "mlx5")]
+/// Looks up the standard symbol. Import support is determined by registering on the selected PD.
+#[cfg(feature = "dmabuf")]
 pub fn dmabuf_verb() -> Option<DmaBufVerb> {
     crate::sys::get().ok()?.dmabuf
 }
@@ -12,7 +13,7 @@ pub fn dmabuf_verb() -> Option<DmaBufVerb> {
 pub enum RegistrationSource {
     Host,
     Unavailable,
-    #[cfg(feature = "mlx5")]
+    #[cfg(feature = "dmabuf")]
     DmaBuf {
         base: u64,
         size: usize,
@@ -20,8 +21,17 @@ pub enum RegistrationSource {
         register: DmaBufVerb,
     },
 }
-// All native CUDA MRs, including private-PD grants, pass this boundary.
-/// Register a subrange on an existing protection domain.
+// Match the verbs pointer/errno convention when rejecting before the provider call.
+fn registration_error(code: c_int) -> *mut c_void {
+    // SAFETY: libc provides a writable errno slot for the calling Linux thread.
+    unsafe { *libc::__errno_location() = code };
+    std::ptr::null_mut()
+}
+
+/// Register a subrange on an existing protection domain. Returns null with errno on error.
+/// For a dma-buf, `base` is the IOVA corresponding to export offset zero and
+/// `buffer` is the desired subrange IOVA. The IOVA and its offset in the FD
+/// must have the same page offset as required by rdma-core.
 ///
 /// # Safety
 /// The PD, address, backing and dma-buf callback/FD if present must remain valid through deregistration.
@@ -33,31 +43,67 @@ pub unsafe fn register_on_pd(
     access: c_int,
 ) -> *mut c_void {
     match source {
-        RegistrationSource::Unavailable => return std::ptr::null_mut(),
+        RegistrationSource::Unavailable => return registration_error(libc::EOPNOTSUPP),
         RegistrationSource::Host => {}
-        #[cfg(feature = "mlx5")]
+        #[cfg(feature = "dmabuf")]
         RegistrationSource::DmaBuf {
             base,
             size,
             fd,
             register,
         } => {
-            let Some(offset) = (buffer as u64).checked_sub(base) else {
-                return std::ptr::null_mut();
+            if fd < 0 {
+                return registration_error(libc::EBADF);
+            }
+            let address = buffer as u64;
+            let Some(offset) = address.checked_sub(base) else {
+                return registration_error(libc::EINVAL);
             };
-            if offset
-                .checked_add(length as u64)
-                .is_none_or(|end| end > size as u64)
+            if length == 0
+                || address.checked_add(length as u64).is_none()
+                || offset
+                    .checked_add(length as u64)
+                    .is_none_or(|end| end > size as u64)
             {
-                return std::ptr::null_mut();
+                return registration_error(libc::EINVAL);
             }
             // SAFETY: the caller retains this FD, PD and exclusive backing until the native MR retires.
-            return unsafe { register(pd, offset, length, buffer as u64, fd, access) };
+            return unsafe { register(pd, offset, length, address, fd, access) };
         }
     }
     // SAFETY: host backing or a positively selected peermem route is retained by
     // the registration owner. Export errors never reach this branch.
     unsafe { ffi::ibv_reg_mr(pd.cast(), buffer, length, access).cast() }
+}
+
+unsafe fn register_mr(
+    source: RegistrationSource,
+    pd: *mut c_void,
+    buffer: *mut c_void,
+    length: usize,
+    access: c_int,
+) -> RegisteredMr {
+    // SAFETY: the caller owns the PD and keeps the backing and export live through retirement.
+    let raw = unsafe { register_on_pd(source, pd, buffer, length, access) };
+    RegisteredMr::from_raw(raw, buffer as u64)
+}
+
+/// Retire an exclusively owned registration after draining its users.
+///
+/// # Safety
+/// Retain the PD, export and backing on failure. An ambiguous destroy cannot be retried.
+pub unsafe extern "C" fn deregister(handles: *mut Memory) -> c_int {
+    // SAFETY: the caller exclusively owns this slot and its initialized native handle.
+    let memory = unsafe { &mut *handles };
+    if memory.mr.is_null() {
+        return 0;
+    }
+    // SAFETY: DMA and all dependents have drained and the PD remains live.
+    let code = unsafe { ffi::ibv_dereg_mr(memory.mr.as_raw().cast()) };
+    if code == 0 {
+        memory.mr = RegisteredMr::default();
+    }
+    code
 }
 
 /// Register local memory, optionally enabling window binding on the parent.
@@ -75,7 +121,7 @@ pub unsafe fn register_memory(
     // SAFETY: the MR owner retains the device and entire host registration.
     // Window-bind capability never grants access through the parent MR rkey.
     unsafe {
-        (*handles).mr = register_on_pd(
+        (*handles).mr = register_mr(
             source,
             (*device).pd,
             buffer,
@@ -86,8 +132,7 @@ pub unsafe fn register_memory(
                 } else {
                     0
                 }) as c_int,
-        )
-        .cast();
+        );
         if (*handles).mr.is_null() {
             failure()
         } else {
@@ -124,12 +169,9 @@ pub unsafe fn prepare_grant(
             if memory.mr.is_null() || permission == 0 || memory.remote_mr {
                 return libc::EINVAL;
             }
-            let parent = &*memory.mr.cast::<ffi::ibv_mr>();
+            let parent = &*memory.mr.as_raw().cast::<ffi::ibv_mr>();
             if parent.pd != device.pd.cast()
-                || (buffer as usize)
-                    .checked_sub(parent.addr as usize)
-                    .and_then(|n| n.checked_add(length))
-                    .is_none_or(|end| end > parent.length)
+                || !memory.mr.covers(buffer as u64, length, parent.length)
             {
                 return libc::EINVAL;
             }
@@ -150,18 +192,17 @@ pub unsafe fn prepare_grant(
             if permission & 2 != 0 {
                 access |= ffi::IBV_ACCESS_REMOTE_WRITE;
             }
-            memory.mr = register_on_pd(
+            memory.mr = register_mr(
                 source,
                 (*handles).private_pd,
                 buffer,
                 length,
                 access as c_int,
-            )
-            .cast();
+            );
             if memory.mr.is_null() {
                 return failure();
             }
-            memory.window_key = (*memory.mr.cast::<ffi::ibv_mr>()).rkey;
+            memory.window_key = (*memory.mr.as_raw().cast::<ffi::ibv_mr>()).rkey;
             return 0;
         }
         let access = ffi::IBV_ACCESS_LOCAL_WRITE
@@ -171,18 +212,13 @@ pub unsafe fn prepare_grant(
                 0
             };
         if memory.mr.is_null() {
-            memory.mr = register_on_pd(source, device.pd, buffer, length, access as c_int);
+            memory.mr = register_mr(source, device.pd, buffer, length, access as c_int);
             if memory.mr.is_null() {
                 return failure();
             }
         } else {
-            let mr = &*memory.mr.cast::<ffi::ibv_mr>();
-            if mr.pd != device.pd.cast()
-                || (buffer as usize)
-                    .checked_sub(mr.addr as usize)
-                    .and_then(|offset| offset.checked_add(length))
-                    .is_none_or(|end| end > mr.length)
-            {
+            let mr = &*memory.mr.as_raw().cast::<ffi::ibv_mr>();
+            if mr.pd != device.pd.cast() || !memory.mr.covers(buffer as u64, length, mr.length) {
                 return libc::EINVAL;
             }
         }
@@ -258,7 +294,7 @@ pub unsafe extern "C" fn window(
         // SAFETY: the caller retains this memory window for the entire command.
         unsafe { crate::sys::Mw::borrowed(m.mw) },
         // SAFETY: the caller retains its parent registration through completion.
-        unsafe { crate::sys::Mr::borrowed(m.mr) },
+        unsafe { crate::sys::Mr::borrowed(m.mr.as_raw()) },
     ) else {
         return libc::EINVAL;
     };
@@ -301,15 +337,11 @@ pub unsafe extern "C" fn dealloc_window(handles: *mut Memory) -> c_int {
 /// # Safety
 /// The MR must still be registered, and the caller must prevent concurrent deregistration.
 pub unsafe fn local_key(memory: &Memory, address: u64, length: usize) -> Result<u32, c_int> {
-    let mr = std::ptr::NonNull::new(memory.mr.cast::<ffi::ibv_mr>()).ok_or(libc::EINVAL)?;
+    let mr =
+        std::ptr::NonNull::new(memory.mr.as_raw().cast::<ffi::ibv_mr>()).ok_or(libc::EINVAL)?;
     // SAFETY: the caller has retained the registration.
     let mr = unsafe { mr.as_ref() };
-    let offset = address.checked_sub(mr.addr as u64).ok_or(libc::EINVAL)?;
-    if address.checked_add(length as u64).is_none()
-        || offset
-            .checked_add(length as u64)
-            .is_none_or(|end| end > mr.length as u64)
-    {
+    if !memory.mr.covers(address, length, mr.length) {
         return Err(libc::EINVAL);
     }
     Ok(mr.lkey)
@@ -321,7 +353,7 @@ pub unsafe fn local_key(memory: &Memory, address: u64, length: usize) -> Result<
 /// The MR slot must contain a live registration and cannot be concurrently deregistered.
 pub unsafe fn remote_key(memory: &Memory) -> u32 {
     // SAFETY: registration and lifetime are guaranteed by the caller.
-    unsafe { (*memory.mr.cast::<ffi::ibv_mr>()).rkey }
+    unsafe { (*memory.mr.as_raw().cast::<ffi::ibv_mr>()).rkey }
 }
 
 /// Prepare a type-2B window with a private bind-only MR covering exactly this
