@@ -16,11 +16,8 @@ m = json.load(sys.stdin)
 p = m["packages"][0]
 print(pathlib.Path(m["target_directory"], "package", "{}-{}.crate".format(p["name"], p["version"])))
 ')
-mkdir -p "$work/pkg" "$work/consumer/src" "$work/fixture" "$work/root"
+mkdir -p "$work/pkg" "$work/consumer" "$work/fixture" "$work/root"
 tar -xf "$archive" --strip-components=1 -C "$work/pkg"
-cp "$work/pkg/tests/package/probe.rs" "$work/consumer/src/main.rs"
-cp "$work/pkg/tests/package/connection.rs" "$work/consumer/src/"
-cp "$work/pkg/tests/package/"{traffic,completion,host_peer,async_peer}.rs "$work/consumer/src/"
 cp "$work/pkg/Cargo.lock" "$work/consumer/"
 # Owner tests embed their fixture directory. Keep this temporary extraction's
 # executable with the extraction, including when a caller sets CARGO_TARGET_DIR.
@@ -33,12 +30,16 @@ version = "0.0.0"
 edition = "2024"
 
 [[bin]]
+name = "orbit-rdma-consumer"
+path = "../pkg/tests/package/probe.rs"
+
+[[bin]]
 name = "host_peer"
-path = "src/host_peer.rs"
+path = "../pkg/tests/package/host_peer.rs"
 
 [[bin]]
 name = "async_peer"
-path = "src/async_peer.rs"
+path = "../pkg/tests/package/async_peer.rs"
 required-features = ["tokio"]
 
 [features]
