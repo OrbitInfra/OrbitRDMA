@@ -1,10 +1,8 @@
-# OrbitRDMA v0.1 development plan
+# OrbitRDMA development and qualification
 
-The first release should let two Linux processes register host buffers, connect an RC queue pair (QP), transfer bytes in either direction, and recover their buffers after success or failure. OrbiTE and an independent two-peer program should both use the packaged public API. Stable Rust and Rust 1.85.0 are the target toolchains.
+The published `orbit-rdma` 0.3.0 crate includes owned RC queues, host memory windows, the blocking and Tokio clients, and provider-level dma-buf registration. The development checkout adds negotiated QP capabilities, inline SEND and RDMA-CM establishment for owned QPs. Both use stable Rust or Rust 1.85.0 on Linux. [0.3.0 release](https://github.com/OrbitInfra/OrbitRDMA/releases/tag/v0.3.0) · [Client examples](../README.md#connect-peers-and-register-a-buffer)
 
-Milestones 1–3 and the two-process consumer are implemented in the standalone crate. CPU tests exercise discovery, RC setup, registered host memory, windows, payload submission and physical completion. OrbiTE uses the provider for device setup, registration, queueing, completion, optional mlx5 keys and native retirement in milestone 4. Milestone 5 covers installed qualification. The source baseline is OrbiTE commit `e4a12a20b4f47201c48f9e562aa5d95ea1db83e4`. Its historical hardware results apply to the artifacts named in those reports. [Pinned source][donor] · [OrbiTE qualification record][qualification] · [Project overview](../README.md)
-
-The client API on the development branch adds a fixed connection exchange and an optional Tokio waiter for applications using the owned QP. Both blocking and async waits share the same CQ and arm state. Dropping a wait future leaves the queue's physical ownership intact. Cross-runtime and sync/async handoff tests verify who may reuse a buffer. The engine provider continues to accept externally owned CQs. [Client examples](../README.md#connect-peers-and-register-a-buffer) · [Reactor tests](../tests/unit/async_progress.rs)
+Milestones 1–3 cover the standalone crate and its independent consumer. OrbiTE uses the provider in milestone 4. The remaining installed checks in milestone 5 cover named devices and fabrics. CPU fixtures and single-host Soft-RoCE results have their own entries below. Historical OrbiTE hardware results apply to the revisions recorded there. [Pinned source][donor] · [OrbiTE qualification record][qualification]
 
 ## Extraction map
 
@@ -62,6 +60,26 @@ The CPU shim must call the production owners. Capture the submitted WRs, complet
 
 Run the known-prefix case with the first WR rejected, a middle WR rejected and an invalid failure pointer. The provider may accept earlier WRs before returning an error. Validate the pointer against the submitted list before attributing an index. [Native verbs specification][postman]
 
+## Single-host Soft-RoCE
+
+For a single-host Soft-RoCE run, create an RXE device on the Linux host and select its active GID index. Give the Docker container the host network namespace, its `/dev/infiniband/uverbsN` device and sufficient locked memory. Inside the container, run the following for each installed toolchain. The runner starts two separate processes per repetition. Physical two-host RNIC and GPU profiles require their own installed runs. [Linux RXE setup](https://github.com/linux-rdma/rdma-core#usage) · [Release criteria](#release-decision)
+
+```sh
+for tc in stable 1.85.0; do
+    cargo +"$tc" build --locked --example host_peer
+    bash tests/peer-loopback.sh target/debug/examples/host_peer orbit_rxe 1 1 50
+    cargo +"$tc" build --locked --features tokio --example async_peer
+    bash tests/peer-loopback.sh target/debug/examples/async_peer orbit_rxe 1 1 50
+done
+```
+
+For the CM checks, also pass `/dev/infiniband/rdma_cm` into Docker. Select a local RDMA-interface IP for `ORBITRDMA_CONTROL_HOST`. The example runs two QPs sharing a CQ and a separate RC QP that grants a window and checks a one-sided READ and WRITE. The provider needs type-2B windows and at least eight inline bytes for this example.
+
+```sh
+cargo build --locked --features cm --example cm_queue_peer
+ORBITRDMA_CONTROL_HOST="$RDMA_IPV4" bash tests/peer-loopback.sh target/debug/examples/cm_queue_peer orbit_rxe 1 1 20
+```
+
 ## Validation runs
 
 **Milestone 3 CPU results (2026-11-26).** The Debian 12 Docker suite runs four loader tests, nine device/window lifecycle tests, ten transfer tests and four public API doctests. The extracted archive reruns all 19 resource and transfer tests. A separate public caller posts batches of all four opcodes between two local QPs on the CPU provider, compares both full buffers and their guards, checks receive lengths, and verifies that all live payload credits return to zero. The system libibverbs (44.0-2) enumerated zero devices. [Test entry point](../tests/cpu.sh) · [Public caller](../tests/package/traffic.rs)
@@ -93,7 +111,7 @@ The concurrency control repeats conflicting cross-thread borrows 50 times. The k
 
 **Independent windows on a long-lived QP.** Each shared grant binds a type-2B MW to its own exact-range, bind-only MR. The PD charges the extra registration and its bytes. A shared CQ routes bind, invalidate and payload completions by QP, unique WR ID and opcode. The owner releases a range only after the matching invalidate CQE and successful MW and MR destruction, or after successful QP teardown and cleanup. For terminal close with grants, the QP enters RESET to discard pending local bind and invalidate WRs. The owner then detaches possibly bound MWs before QP destruction. Payloads, underlying MRs, loans and credits survive until their teardown receipts. This ordering supports [RXE providers that require MWs to detach before QP destruction](https://github.com/gregkh/linux/blob/v6.1.193/drivers/infiniband/sw/rxe/rxe_qp.c#L777-L793). This also covers a remote operation that resolved a key before invalidation. The CPU provider models its final byte becoming visible as the grant-specific MR retires. A failed destructor retains the backing and is attempted once. The tests also cover a proven rejection, an ambiguous post, corrupt completions, SQ saturation and B's READ/WRITE after A retires. [Window owner](../src/window/shared.rs) · [Fault and concurrency tests](../tests/unit/shared_windows.rs) · [InfiniBand Architecture, volume 1, C10-59/60 and C10-69/70](https://www.afs.enea.it/asantoro/V1r1_2_1.Release_12062007.pdf)
 
-The packaged multi-window example passed 50 two-process runs per toolchain on 2026-11-27, using stable 1.100.0 and Rust 1.85.0 in a Debian 12 aarch64 Docker container. Both processes used the kernel RXE device on one host (Linux 6.1.0-56-arm64, rdma-core 44.0-2, Ethernet, port 1, GID index 1). After A's revocation and local reuse, the requester read B, wrote B and read it back, then used the same QP for SEND/RECV. The review regression additionally keeps B bound through queue close and checks the returned bytes. Physical RNIC, InfiniBand fabric and GPU-memory profiles remain pending for this API. [Two-process runner](../tests/peer-loopback.sh) · [Reproduction commands](../README.md#check-two-peers)
+The packaged multi-window example passed 50 two-process runs per toolchain on 2026-11-27, using stable 1.100.0 and Rust 1.85.0 in a Debian 12 aarch64 Docker container. Both processes used the kernel RXE device on one host (Linux 6.1.0-56-arm64, rdma-core 44.0-2, Ethernet, port 1, GID index 1). After A's revocation and local reuse, the requester read B, wrote B and read it back, then used the same QP for SEND/RECV. The review regression additionally keeps B bound through queue close and checks the returned bytes. Physical RNIC, InfiniBand fabric and GPU-memory profiles remain pending for this API. [Two-process runner](../tests/peer-loopback.sh) · [Reproduction commands](#single-host-soft-roce)
 
 The milestone 2 setup and teardown gate also runs as the first part of the installed milestone 3 check above.
 
@@ -156,7 +174,7 @@ Version 0.1.1 extends the original consumer integration to all native verbs. The
 
 Version 0.1.2 supports independent type-2B host windows on a long-lived RC QP. Owned queues and external CQ pollers share the grant completion checks. The owner waits for its LOCAL_INV completion, deallocates the window and deregisters its private MR before returning the bytes. The packaged two-process control exercises B after A retires; the CPU controls delay CQEs and inject failed native cleanup.
 
-For a hardware-supported v0.1, require both callers to use the same packaged crate and at least one named physical profile to pass the byte, authority, fault and cleanup cases. A QP-level injection establishes behavior for that fault. Claims about physical port or device loss require an observed run of that failure.
+To qualify a physical fabric, require both callers to use the same packaged crate and at least one named physical profile to pass the byte, authority, fault and cleanup cases. A QP-level injection establishes behavior for that fault. Claims about physical port or device loss require an observed run of that failure.
 
 Include a bounded soak with 1,000 register, transfer, revoke and close cycles. Run at the configured admission limit, then submit one more operation. Check backpressure before any extra post, zero outstanding owners after a healthy close, and exact retained usage after an uncertain close. A wrong byte, premature reuse, stale access, duplicate destroy, replay of an uncertain WRITE, unexplained resource growth or silent test skip blocks qualification. Archive raw logs outside Git. Publish the artifact digest, commands, results, reviewed profiles and their limits.
 

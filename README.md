@@ -202,23 +202,8 @@ target/release/examples/host_peer connect 192.0.2.1:7400 mlx5_0 1 0
 
 Both processes use one RC QP apiece. The requester writes A and B, waits for the owner to revoke and reuse A, then reads B, overwrites it and reads it back. The same QP carries a final SEND/RECV with B still bound. The owner closes the QP, recovers the backing and verifies the final bytes and guards. TCP carries connection parameters, window descriptors and acknowledgements. [Two-peer consumer](tests/package/host_peer.rs)
 
-For a single-host Soft-RoCE run, create an RXE device on the Linux host and select its active GID index. Give the Docker container the host network namespace, its `/dev/infiniband/uverbsN` device and sufficient locked memory. Inside the container, run the following for each installed toolchain. The runner starts two separate processes per repetition. Physical two-host RNIC and GPU profiles require their own installed runs. [Linux RXE setup](https://github.com/linux-rdma/rdma-core#usage) · [Verification plan](docs/development-plan.md#release-decision)
-
-```sh
-for tc in stable 1.85.0; do
-    cargo +"$tc" build --locked --example host_peer
-    bash tests/peer-loopback.sh target/debug/examples/host_peer orbit_rxe 1 1 50
-    cargo +"$tc" build --locked --features tokio --example async_peer
-    bash tests/peer-loopback.sh target/debug/examples/async_peer orbit_rxe 1 1 50
-done
-```
-
-For the CM checks, also pass `/dev/infiniband/rdma_cm` into Docker. Select a local RDMA-interface IP for `ORBITRDMA_CONTROL_HOST`. The example runs two QPs sharing a CQ and a separate RC QP that grants a window and checks a one-sided READ and WRITE. The provider needs type-2B windows and at least eight inline bytes for this example.
-
-```sh
-cargo build --locked --features cm --example cm_queue_peer
-ORBITRDMA_CONTROL_HOST="$RDMA_IPV4" bash tests/peer-loopback.sh target/debug/examples/cm_queue_peer orbit_rxe 1 1 20
-```
+For the single-host Soft-RoCE and RDMA-CM checks, see the
+[Linux reproduction commands](docs/development-plan.md#single-host-soft-roce).
 
 ## License and provenance
 
