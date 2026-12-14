@@ -181,13 +181,29 @@ fn cq_group_o1_dispatch_and_selective_signaling() {
         let mut rx_group = pd.create_cq_group::<u32>(64, false).unwrap();
 
         let m0 = tx_group
-            .add(QpBuilder::new().signal_interval(2).psn(10))
+            .add(
+                QpBuilder::new()
+                    .send_depth(16)
+                    .recv_depth(16)
+                    .signal_interval(2)
+                    .psn(10),
+            )
             .unwrap();
         let m1 = tx_group
-            .add(QpBuilder::new().signal_interval(1).psn(20))
+            .add(
+                QpBuilder::new()
+                    .send_depth(16)
+                    .recv_depth(16)
+                    .signal_interval(1)
+                    .psn(20),
+            )
             .unwrap();
-        let r0 = rx_group.add(QpBuilder::new().psn(30)).unwrap();
-        let r1 = rx_group.add(QpBuilder::new().psn(40)).unwrap();
+        let r0 = rx_group
+            .add(QpBuilder::new().send_depth(16).recv_depth(16).psn(30))
+            .unwrap();
+        let r1 = rx_group
+            .add(QpBuilder::new().send_depth(16).recv_depth(16).psn(40))
+            .unwrap();
 
         let (tm0, tm1) = (tx_group.params(m0).unwrap(), tx_group.params(m1).unwrap());
         let (tr0, tr1) = (rx_group.params(r0).unwrap(), rx_group.params(r1).unwrap());

@@ -96,7 +96,7 @@ fn one_sided_slab(
 
 fn two_sided_and_group(left: &ProtectionDomain, right: &ProtectionDomain) -> Result<()> {
     let mut group: CqGroup<BufferLoan> = left.create_cq_group(64, false)?;
-    let m_id = group.add(QpBuilder::new().psn(0x4100))?;
+    let m_id = group.add(QpBuilder::new().send_depth(16).recv_depth(16).psn(0x4100))?;
     let mut rx_init = QpBuilder::<BufferLoan>::new().psn(0x4200).build(right)?;
     let mut rx_buf = right.register_buffer(
         HostBuffer::from_vec(vec![0xaa; 16])?,
