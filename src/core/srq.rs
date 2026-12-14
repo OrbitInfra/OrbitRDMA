@@ -6,6 +6,7 @@ use crate::core::ring::{NONE, SlotOp, SlotRing};
 use crate::core::wr::{Completed, CompletionStatus, Cqe, Sge};
 use crate::resource::{Cleanup, Fault, Owner, Result};
 use crate::{Error, sys};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct SrqNative {
@@ -26,7 +27,6 @@ struct SrqInner<T> {
     api: &'static sys::Native,
     native: Owner<SrqNative>,
     ring: SlotRing<T>,
-    attached: usize,
 }
 
 /// A shared receive queue usable across multiple RC QPs on the same PD.
@@ -35,6 +35,7 @@ struct SrqInner<T> {
 /// dispatch is O(1) with zero heap allocations.
 pub struct SharedReceiveQueue<T> {
     inner: Arc<Mutex<SrqInner<T>>>,
+    attached: Arc<AtomicUsize>,
     depth: u32,
 }
 
@@ -42,6 +43,7 @@ impl<T> Clone for SharedReceiveQueue<T> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
+            attached: self.attached.clone(),
             depth: self.depth,
         }
     }
@@ -78,12 +80,8 @@ impl ProtectionDomain {
             Err(err) => return Err(native.rollback(err)),
         };
         Ok(SharedReceiveQueue {
-            inner: Arc::new(Mutex::new(SrqInner {
-                api,
-                native,
-                ring,
-                attached: 0,
-            })),
+            inner: Arc::new(Mutex::new(SrqInner { api, native, ring })),
+            attached: Arc::new(AtomicUsize::new(0)),
             depth,
         })
     }
@@ -173,20 +171,15 @@ impl<T> SharedReceiveQueue<T> {
         }
     }
 
-    pub(crate) fn attach(&self, pd: &Arc<PdInner>) -> Result<(sys::shared::Srq, u32)> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+    pub(crate) fn attach(&self, pd: &Arc<PdInner>) -> Result<(sys::shared::Srq, Arc<AtomicUsize>)> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let native = guard.native.get()?;
         if !Arc::ptr_eq(&native.pd, pd) {
             return Err(Error::Invalid("foreign SRQ protection domain"));
         }
         let srq = native.srq.ok_or(Error::Closed)?;
-        guard.attached += 1;
-        Ok((srq, self.depth))
-    }
-
-    pub(crate) fn detach(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.attached = guard.attached.saturating_sub(1);
+        self.attached.fetch_add(1, Ordering::AcqRel);
+        Ok((srq, self.attached.clone()))
     }
 
     /// Dispatch a CQE whose `WrId::tag` equals [`SRQ_TAG`].
@@ -237,7 +230,7 @@ impl<T> SharedReceiveQueue<T> {
     /// Destroy the SRQ (fails with `Error::Busy` if QPs are still attached) and drain remaining slots.
     pub fn close(&self) -> Result<Vec<Completed<T>>> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.attached != 0 {
+        if self.attached.load(Ordering::Acquire) != 0 {
             return Err(Error::Busy);
         }
         let pd = guard.native.get()?.pd.clone();

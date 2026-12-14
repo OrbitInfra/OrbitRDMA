@@ -15,6 +15,7 @@ use crate::{ConnectionParams, Error, QueueCapabilities, RemoteAccess, sys};
 use std::io::{Read, Write};
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 const STACK_CAP: usize = 32;
@@ -270,43 +271,39 @@ impl<T> QpBuilder<T> {
         pd.verify_port()?;
         let (api, _, raw_pd) = pd.inner.native()?;
 
-        let attached_srq = match &self.srq {
-            Some(srq) => Some(srq.attach(&pd.inner)?),
-            None => None,
-        };
-        let sq = match SlotRing::new(self.send_depth as usize, tag) {
-            Ok(r) => r,
-            Err(err) => {
-                if let Some(srq) = &self.srq {
-                    srq.detach();
-                }
-                return Err(err);
-            }
-        };
+        let sq = SlotRing::new(self.send_depth as usize, tag)?;
         let rq = if self.srq.is_none() {
             Some(SlotRing::new(self.recv_depth as usize, tag)?)
         } else {
             None
         };
-
-        pd.inner.budget.reserve_qp()?;
+        let (srq_handle, srq_attached) = match &self.srq {
+            Some(srq) => {
+                let (h, counter) = srq.attach(&pd.inner)?;
+                (Some(h), Some(counter))
+            }
+            None => (None, None),
+        };
+        if let Err(err) = pd.inner.budget.reserve_qp() {
+            if let Some(counter) = srq_attached {
+                counter.fetch_sub(1, Ordering::AcqRel);
+            }
+            return Err(err);
+        }
         let mut native = Owner::new(QpNative {
             pd: pd.inner.clone(),
             api,
             qp: None,
             _send_cq: send_cq.clone(),
             _recv_cq: recv_cq.clone(),
-            srq_detach: self
-                .srq
-                .clone()
-                .map(|s| Box::new(move || s.detach()) as Box<dyn FnOnce() + Send>),
+            srq_attached,
         });
         let creation = sys::Creation {
             send_depth: self.send_depth,
             receive_depth: self.recv_depth,
             max_sge: self.max_sge,
             max_inline_data: self.max_inline_data,
-            srq: attached_srq.map(|(h, _)| h),
+            srq: srq_handle,
             kind: sys::ffi::IBV_QPT_RC,
         };
         let init = (|| {
@@ -366,14 +363,14 @@ struct QpNative {
     qp: Option<sys::Qp>,
     _send_cq: Arc<CqAnchor>,
     _recv_cq: Arc<CqAnchor>,
-    srq_detach: Option<Box<dyn FnOnce() + Send>>,
+    srq_attached: Option<Arc<AtomicUsize>>,
 }
 
 impl Cleanup for QpNative {
     fn cleanup(&mut self) -> std::result::Result<(), Fault> {
         sys::destroy(&mut self.qp, "ibv_destroy_qp", self.api.ibv_destroy_qp)?;
-        if let Some(detach) = self.srq_detach.take() {
-            detach();
+        if let Some(attached) = self.srq_attached.take() {
+            attached.fetch_sub(1, Ordering::AcqRel);
         }
         self.pd.budget.release_qp();
         Ok(())

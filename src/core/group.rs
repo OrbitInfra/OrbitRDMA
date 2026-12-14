@@ -151,8 +151,8 @@ impl<T> CqGroup<T> {
                     Ok(())
                 }
                 Err(err) => {
-                    self.reserved -= slot.reserved_cqes;
-                    slot.reserved_cqes = 0;
+                    let freed = std::mem::take(&mut slot.reserved_cqes);
+                    self.reserved -= freed;
                     Err(err)
                 }
             },
@@ -248,12 +248,12 @@ impl<T> CqGroup<T> {
     pub fn close_member(&mut self, id: MemberId) -> Result<Vec<Completed<T>>> {
         let slot = self.slot_mut(id)?;
         let qp = slot.qp.take().ok_or(Error::Closed)?;
+        let freed = std::mem::take(&mut slot.reserved_cqes);
+        self.reserved -= freed;
         let drained = match qp {
             MemberQp::Init(q) => q.close()?,
             MemberQp::Rts(q) => q.close()?,
         };
-        self.reserved -= slot.reserved_cqes;
-        slot.reserved_cqes = 0;
         Ok(drained)
     }
 
