@@ -505,8 +505,8 @@ impl<S, T> Qp<S, T> {
         let mut indices = SmallBuf::<u16>::with_len(n)?;
         let mut ids = SmallBuf::<u64>::with_len(n)?;
         pd.budget.reserve_payload_batch(n, total_bytes, true)?;
-        for i in 0..n {
-            let tok = tokens[i].take().expect("validated above");
+        for (i, slot) in tokens.iter_mut().enumerate().take(n) {
+            let tok = slot.take().expect("validated above");
             let (idx, id) = rq
                 .reserve_one(SlotOp::Receive, lengths.as_slice()[i], true, NONE, tok)
                 .map_err(|(e, _)| e)?;

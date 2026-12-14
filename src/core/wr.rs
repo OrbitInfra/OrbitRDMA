@@ -39,7 +39,7 @@ pub enum SgeList<'a> {
     Inline(&'a [u8]),
 }
 
-impl<'a> SgeList<'a> {
+impl SgeList<'_> {
     /// Compute total byte length and validate non-empty, non-overflowing ranges.
     #[inline]
     pub fn total_len(&self) -> Result<u32, Error> {

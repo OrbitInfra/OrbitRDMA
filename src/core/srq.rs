@@ -202,10 +202,12 @@ impl<T> SharedReceiveQueue<T> {
         }
         let (op, expected_len, _) = guard.ring.peek(cqe.wr_id)?;
         let write_with_imm = sys::Native::is_recv_rdma_with_imm(cqe.opcode);
-        if (!write_with_imm && cqe.opcode != sys::Native::expected_wc_opcode(op))
-            || (write_with_imm && cqe.imm.is_none())
-            || (!write_with_imm && cqe.bytes > expected_len)
-        {
+        let valid = if write_with_imm {
+            cqe.imm.is_some()
+        } else {
+            cqe.opcode == sys::Native::expected_wc_opcode(op) && cqe.bytes <= expected_len
+        };
+        if !valid {
             return Err(Error::Invalid("malformed SRQ completion"));
         }
         let mut out = None;
