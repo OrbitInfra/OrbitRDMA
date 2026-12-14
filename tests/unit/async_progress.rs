@@ -20,7 +20,7 @@ fn connect_async<T>(pd: &ProtectionDomain) -> Qp<Rts, T> {
         .psn(0x1234)
         .build(pd)
         .unwrap();
-    let mut peer = q.local();
+    let mut peer = q.params();
     peer.qpn += 10;
     q.connect(&peer).unwrap()
 }
@@ -35,9 +35,9 @@ fn cancelled_async_wait_reuses_arm_across_runtimes() {
                 .register_buffer(host(8), AccessFlags::LOCAL_WRITE)
                 .unwrap();
             let mut q = connect_async::<u32>(&pd);
-            let qpn = q.local().qpn;
+            let qpn = q.params().qpn;
             let sge = buf.mr().unwrap().sge(0, 4).unwrap();
-            let (wr_id, out) = q.post_recv_one(RecvWr::new(sge), 42).unwrap();
+            let (wr_id, out) = q.post_recv_one(RecvWr::one(sge), 42).unwrap();
             assert_eq!(out.accepted, 1);
 
             let first = runtime();
@@ -98,7 +98,7 @@ fn async_event_races_and_errors() {
                 mode
             });
             let mut q = connect_async::<u32>(&pd);
-            q.post_recv_one(RecvWr::new(sge), 7).unwrap();
+            q.post_recv_one(RecvWr::one(sge), 7).unwrap();
             if ["get_event", "poll", "arm"].contains(&mode) {
                 p.fault(mode, "");
                 assert!(

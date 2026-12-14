@@ -49,7 +49,7 @@ fn send_bench(
         let start;
         if server {
             buf.write(1..N + 1)?.fill(0);
-            qp.post_recv_one(RecvWr::new(sge), i as u32)
+            qp.post_recv_one(RecvWr::one(sge), i as u32)
                 .map_err(|(e, _)| e)?;
             signal(s)?;
             start = Instant::now();

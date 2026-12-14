@@ -22,6 +22,7 @@ pub mod srq;
 pub mod types;
 pub mod wr;
 
+pub use budget::{Limits, SharedQueueUsage, Usage};
 pub use cq::CompletionQueue;
 pub use device::{AsyncEvent, ProtectionDomain};
 pub use group::{CqGroup, MemberId};
@@ -31,8 +32,8 @@ pub use qp::{Init, Qp, QpBuilder, Rts};
 pub use ring::{SlotOp, SlotRing, WrId};
 pub use srq::SharedReceiveQueue;
 pub use types::{
-    AtomicOperation, ConnectionParams, DeviceCapabilities, Limits, Link, Port, PortAttributes,
-    QueueCapabilities, RemoteAccess, RemoteDescriptor, SharedQueueUsage, Usage,
+    AtomicOperation, ConnectionParams, DeviceCapabilities, Link, Port, PortAttributes,
+    QueueCapabilities, RemoteAccess, RemoteDescriptor,
 };
 pub use wr::{
     Completed, CompletionStatus, Cqe, PostOutcome, RecvWr, RemoteAddr, SendFlags, SendOp, SendWr,

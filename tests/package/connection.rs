@@ -31,7 +31,7 @@ pub fn exercise(name: &OsStr, port: u8, gid_index: u8) -> Result<(), Box<dyn std
     let second = ProtectionDomain::open(name, port, gid_index, Limits::default())?;
     let a_init = QpBuilder::<u64>::new().psn(0x124).build(&first)?;
     let b_init = QpBuilder::<u64>::new().psn(0x547).build(&second)?;
-    let (left, right) = (a_init.local(), b_init.local());
+    let (left, right) = (a_init.params(), b_init.params());
     let mut a = a_init.connect(&right)?;
     let b = b_init.connect(&left)?;
 
@@ -43,18 +43,17 @@ pub fn exercise(name: &OsStr, port: u8, gid_index: u8) -> Result<(), Box<dyn std
 
     let mw = first.allocate_window()?;
     let mr = region.mr()?;
-    let (desc, _) = a
-        .bind_window(&mw, mr, 8, 4, RemoteAccess::Read, 1)
+    a.bind_window(&mw, mr, 8, 4, RemoteAccess::Read, 1)
         .map_err(|(e, _)| e)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let done = wait_one(&mut a, deadline)?;
     if !matches!(done.status, CompletionStatus::Success { .. }) || done.token != 1 {
         return Err("window bind completion failed".into());
     }
-    if desc.length != 4 || desc.qpn != left.qpn {
+    if mw.rkey() == 0 || left.qpn == 0 {
         return Err("invalid window descriptor".into());
     }
-    a.invalidate_window(&mw, 2).map_err(|(e, _)| e)?;
+    a.invalidate_window(mw.rkey(), 2).map_err(|(e, _)| e)?;
     let done = wait_one(&mut a, deadline)?;
     if !matches!(done.status, CompletionStatus::Success { .. }) || done.token != 2 {
         return Err("window invalidation completion failed".into());

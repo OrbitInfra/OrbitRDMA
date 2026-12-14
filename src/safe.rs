@@ -12,6 +12,7 @@ use crate::core::device::ProtectionDomain;
 use crate::core::mr::{AccessFlags, MemoryRegion};
 use crate::core::wr::{RemoteAddr, Sge};
 use crate::resource::Result;
+use std::fmt;
 use std::ops::{Deref, DerefMut, Range};
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -76,6 +77,15 @@ impl HostBuffer {
     #[inline]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
+    }
+}
+
+impl fmt::Debug for HostBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostBuffer")
+            .field("addr", &self.address)
+            .field("len", &self.len)
+            .finish()
     }
 }
 
@@ -188,6 +198,14 @@ unsafe impl Sync for RegisteredBuffer {}
 pub struct BufferLoan {
     inner: Arc<RegisteredInner>,
     write: bool,
+}
+
+impl fmt::Debug for BufferLoan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BufferLoan")
+            .field("write", &self.write)
+            .finish()
+    }
 }
 
 impl Drop for BufferLoan {

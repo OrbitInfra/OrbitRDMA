@@ -39,7 +39,7 @@ fn connect(
         .signal_interval(2)
         .build(left)?;
     let b = QpBuilder::new().psn(0x374cd).build(right)?;
-    let (l, r) = (a.local(), b.local());
+    let (l, r) = (a.params(), b.params());
     Ok((a.connect(&r)?, b.connect(&l)?))
 }
 
@@ -95,7 +95,7 @@ fn one_sided_slab(
 }
 
 fn two_sided_and_group(left: &ProtectionDomain, right: &ProtectionDomain) -> Result<()> {
-    let mut group: CqGroup<BufferLoan> = CqGroup::new(left, 64, false)?;
+    let mut group: CqGroup<BufferLoan> = left.create_cq_group(64, false)?;
     let m_id = group.add(QpBuilder::new().psn(0x4100))?;
     let mut rx_init = QpBuilder::<BufferLoan>::new().psn(0x4200).build(right)?;
     let mut rx_buf = right.register_buffer(
@@ -104,11 +104,11 @@ fn two_sided_and_group(left: &ProtectionDomain, right: &ProtectionDomain) -> Res
     )?;
     let (rx_sge, rx_loan) = rx_buf.write_loan(2..10)?;
     rx_init
-        .post_recv_one(RecvWr::new(rx_sge), rx_loan)
+        .post_recv_one(RecvWr::one(rx_sge), rx_loan)
         .map_err(|(e, _)| e)?;
 
-    let tx_params = group.local(m_id)?;
-    let rx_params = rx_init.local();
+    let tx_params = group.params(m_id)?;
+    let rx_params = rx_init.params();
     group.connect(m_id, &rx_params)?;
     let mut rx = rx_init.connect(&tx_params)?;
 

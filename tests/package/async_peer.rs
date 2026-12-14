@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if role == "listen" {
         let (sge, loan) = buf.write_loan(0..16)?;
         qp_init
-            .post_recv_one(RecvWr::new(sge), loan)
+            .post_recv_one(RecvWr::one(sge), loan)
             .map_err(|(e, _)| e)?;
         let mut qp = qp_init.connect_over(&mut std_stream)?;
         let mut got = 0usize;

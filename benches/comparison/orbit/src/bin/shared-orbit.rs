@@ -65,7 +65,7 @@ fn main() -> Result {
         return Err("use the common shared-verbs receiver".into());
     }
     let pd = ProtectionDomain::open(&cfg.device, 1, cfg.gid as u8, Limits::default())?;
-    let mut group: CqGroup<Ticket> = CqGroup::new(&pd, cfg.capacity() as u32, false)?;
+    let mut group: CqGroup<Ticket> = pd.create_cq_group(cfg.capacity() as u32, false)?;
     let mut queues = Vec::with_capacity(cfg.qps);
     for _ in 0..cfg.qps {
         let mut builder = QpBuilder::new()
@@ -76,7 +76,7 @@ fn main() -> Result {
             builder = builder.max_inline_data(cfg.bytes as u32);
         }
         let id = group.add(builder)?;
-        let local = group.local(id)?;
+        let local = group.params(id)?;
         let (qpn, lid, gid) = shared::peer(&mut socket, local.qpn, local.lid, local.gid)?;
         group.connect(
             id,

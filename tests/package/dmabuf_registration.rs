@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }?;
     println!(
         "registered dma-buf MR: iova=0x{:x} len={} lkey=0x{:x} rkey=0x{:x}",
-        mr.iova(),
+        mr.addr(),
         mr.len(),
         mr.lkey(),
         mr.rkey()

@@ -11,11 +11,11 @@ fn cm_connects_core_qp_and_orders_teardown() {
             .read_depth(3)
             .build(&pd)
             .unwrap();
-        let original = q.local();
+        let original = q.params();
         let rts = q
             .connect_cm(SocketAddr::from(([127, 0, 0, 1], 4444)))
             .unwrap();
-        let local = rts.local();
+        let local = rts.params();
         assert_eq!(local.qpn, original.qpn);
         assert_eq!(
             (local.psn, local.initiator_depth, local.responder_depth),
@@ -99,7 +99,7 @@ fn cm_passive_listener_accepts_core_qp_and_srq_survives_route_reject() {
             let q = QpBuilder::<()>::new().psn(1).build(&pd).unwrap();
             let rts = listener.accept_qp(q).unwrap();
             drop(listener);
-            assert_eq!(rts.local().psn, 0x567);
+            assert_eq!(rts.params().psn, 0x567);
             rts.close().unwrap();
             assert_eq!(pd.usage().queue_pairs, 0);
         },

@@ -24,7 +24,7 @@ fn host(n: usize) -> HostBuffer {
 fn connect_pair<T>(d: &ProtectionDomain) -> (Qp<Rts, T>, Qp<Rts, T>) {
     let a = QpBuilder::new().psn(0x1111).build(d).unwrap();
     let b = QpBuilder::new().psn(0x2222).build(d).unwrap();
-    let (pa, pb) = (a.local(), b.local());
+    let (pa, pb) = (a.params(), b.params());
     (a.connect(&pb).unwrap(), b.connect(&pa).unwrap())
 }
 
@@ -76,7 +76,7 @@ fn selection_and_type_state_rc_transitions() {
             .read_depth(10)
             .build(&pd)
             .unwrap();
-        let local = q.local();
+        let local = q.params();
         assert_eq!((local.responder_depth, local.initiator_depth), (3, 5));
         let mut peer = local;
         peer.qpn = 456;
@@ -136,8 +136,9 @@ fn static_slab_rdma_read_write_and_type_2b_window() {
         // Optional Type-2B MW bind + invalidate on the same QP.
         let mw = pd.allocate_window().unwrap();
         let (_sge_r, loan_r) = local.write_loan(16..24).unwrap();
-        let (desc, _) = b
-            .bind_window(&mw, remote.mr().unwrap(), 8, 8, RemoteAccess::Read, loan_r)
+        let remote_mr = remote.mr().unwrap();
+        let mw_remote = RemoteAddr::new(remote_mr.addr() + 8, mw.rkey());
+        b.bind_window(&mw, remote_mr, 8, 8, RemoteAccess::Read, loan_r)
             .map_err(|(e, _)| e)
             .unwrap();
         let mut b_done = Vec::new();
@@ -146,7 +147,7 @@ fn static_slab_rdma_read_write_and_type_2b_window() {
         drop(b_done);
 
         let (sge_l, loan_l) = local.write_loan(16..24).unwrap();
-        a.post_send_one(SendWr::read(sge_l, RemoteAddr::from(desc)), loan_l)
+        a.post_send_one(SendWr::read(sge_l, mw_remote), loan_l)
             .unwrap();
         let mut a_done = Vec::new();
         a.poll(|c| a_done.push(c)).unwrap();
@@ -155,7 +156,7 @@ fn static_slab_rdma_read_write_and_type_2b_window() {
         assert_eq!(&*local.read(16..24).unwrap(), b"0rttslab");
 
         let (_sge_i, loan_i) = local.read_loan(0..4).unwrap();
-        b.invalidate_window(&mw, loan_i)
+        b.invalidate_window(mw.rkey(), loan_i)
             .map_err(|(e, _)| e)
             .unwrap();
         b.poll(|_| {}).unwrap();
@@ -176,8 +177,8 @@ fn static_slab_rdma_read_write_and_type_2b_window() {
 fn cq_group_o1_dispatch_and_selective_signaling() {
     isolated("cq_group_o1_dispatch_and_selective_signaling", |_p| {
         let pd = domain();
-        let mut tx_group = CqGroup::<u32>::new(&pd, 64, false).unwrap();
-        let mut rx_group = CqGroup::<u32>::new(&pd, 64, false).unwrap();
+        let mut tx_group = pd.create_cq_group::<u32>(64, false).unwrap();
+        let mut rx_group = pd.create_cq_group::<u32>(64, false).unwrap();
 
         let m0 = tx_group
             .add(QpBuilder::new().signal_interval(2).psn(10))
@@ -188,8 +189,8 @@ fn cq_group_o1_dispatch_and_selective_signaling() {
         let r0 = rx_group.add(QpBuilder::new().psn(30)).unwrap();
         let r1 = rx_group.add(QpBuilder::new().psn(40)).unwrap();
 
-        let (tm0, tm1) = (tx_group.local(m0).unwrap(), tx_group.local(m1).unwrap());
-        let (tr0, tr1) = (rx_group.local(r0).unwrap(), rx_group.local(r1).unwrap());
+        let (tm0, tm1) = (tx_group.params(m0).unwrap(), tx_group.params(m1).unwrap());
+        let (tr0, tr1) = (rx_group.params(r0).unwrap(), rx_group.params(r1).unwrap());
         tx_group.connect(m0, &tr0).unwrap();
         tx_group.connect(m1, &tr1).unwrap();
         rx_group.connect(r0, &tm0).unwrap();
@@ -206,13 +207,13 @@ fn cq_group_o1_dispatch_and_selective_signaling() {
         let rx_sge0 = rx_buf.mr().unwrap().sge(0, 4).unwrap();
         let rx_sge1 = rx_buf.mr().unwrap().sge(4, 4).unwrap();
         rx_group
-            .post_recv_one(r0, RecvWr::new(rx_sge0), 100)
+            .post_recv_one(r0, RecvWr::one(rx_sge0), 100)
             .unwrap();
         rx_group
-            .post_recv_one(r0, RecvWr::new(rx_sge0), 101)
+            .post_recv_one(r0, RecvWr::one(rx_sge0), 101)
             .unwrap();
         rx_group
-            .post_recv_one(r1, RecvWr::new(rx_sge1), 200)
+            .post_recv_one(r1, RecvWr::one(rx_sge1), 200)
             .unwrap();
 
         let tx_sge0 = tx_buf.mr().unwrap().sge(0, 4).unwrap();

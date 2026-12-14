@@ -44,7 +44,7 @@ fn dmabuf_registration_tracks_iova_and_quarantines_on_dereg_failure() {
                     .unwrap();
                 // Even though libibverbs records `offset=32` in `ibv_mr::addr`,
                 // `core::MemoryRegion` anchors SGE and RemoteAddr strictly to `iova`.
-                assert_eq!(mr.iova(), iova);
+                assert_eq!(mr.addr(), iova);
                 assert_eq!(mr.len(), 64);
                 let sge = mr.sge(8, 16).unwrap();
                 assert_eq!(sge.addr, iova + 8);

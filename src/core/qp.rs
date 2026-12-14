@@ -1141,7 +1141,7 @@ impl<T> Qp<Rts, T> {
     ) -> Result<usize> {
         loop {
             let n = self.poll(&mut on_done)?;
-            if n > 0 || self.in_flight() == 0 {
+            if n > 0 || (self.send_in_flight() == 0 && self.recv_in_flight() == 0) {
                 return Ok(n);
             }
             {

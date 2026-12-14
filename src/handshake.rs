@@ -78,7 +78,7 @@ impl<T> Qp<Init, T> {
     ) -> Result<Qp<Rts, T>, Error> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         stream
-            .write_all(&self.local().to_bytes())
+            .write_all(&self.params().to_bytes())
             .await
             .map_err(Error::ControlIo)?;
         stream.flush().await.map_err(Error::ControlIo)?;

@@ -68,54 +68,6 @@ pub struct DeviceCapabilities {
     pub type_2b_windows: bool,
 }
 
-/// Admission limits for one protection domain, including quarantined resources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
-    /// Combined byte budget for all SQ and RQ payloads retained by the provider.
-    pub in_flight_bytes: usize,
-    pub queue_pairs: usize,
-    pub regions: usize,
-    pub registered_bytes: usize,
-    pub windows: usize,
-    pub key_indices: usize,
-    pub range_loans: usize,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            in_flight_bytes: 1 << 30,
-            queue_pairs: 128,
-            regions: 256,
-            registered_bytes: 1 << 30,
-            windows: 128,
-            key_indices: 1024,
-            range_loans: 1024,
-        }
-    }
-}
-
-/// Live and quarantined reservations in a protection domain.
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
-pub struct Usage {
-    pub send_requests: usize,
-    pub receive_requests: usize,
-    pub in_flight_bytes: usize,
-    pub queue_pairs: usize,
-    pub regions: usize,
-    pub registered_bytes: usize,
-    pub windows: usize,
-    pub key_indices: usize,
-    pub range_loans: usize,
-}
-
-/// Additional shared queues charged to the protection domain's queue budget.
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SharedQueueUsage {
-    pub receive_queues: usize,
-    pub completion_queues: usize,
-}
-
 /// Actual capacities returned by the provider after QP creation.
 #[non_exhaustive]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]

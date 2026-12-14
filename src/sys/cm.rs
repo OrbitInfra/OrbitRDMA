@@ -360,7 +360,7 @@ impl CmConnection {
             mr: Some(mr),
         });
         let posted = if receive {
-            let wr = RecvWr::new(sge);
+            let wr = RecvWr::one(sge);
             d.verbs.post_recv_core(d.qp, &[id], &[wr])
         } else {
             let wr = SendWr::send(sge);

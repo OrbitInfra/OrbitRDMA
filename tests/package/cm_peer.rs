@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut qp = if role == "listen" {
         let (sge, loan) = buf.write_loan(0..12)?;
         qp_init
-            .post_recv_one(RecvWr::new(sge), loan)
+            .post_recv_one(RecvWr::one(sge), loan)
             .map_err(|(e, _)| e)?;
         let mut listener = CmListener::bind(addr, 16)?;
         eprintln!("CM listening on port {}", listener.local_port());
