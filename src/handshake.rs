@@ -1,8 +1,10 @@
 //! The fixed control records used by the packaged two-peer example.
 #![forbid(unsafe_code)]
 
-use crate::{ConnectionParams, Error, Link, QueuePair, RemoteAccess, RemoteDescriptor};
-use std::io::{Read, Write};
+#[cfg(feature = "tokio")]
+use crate::core::qp::{Init, Qp, Rts};
+use crate::{ConnectionParams, Error, Link, RemoteAccess, RemoteDescriptor};
+use std::io::Read;
 
 fn field<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
     let mut field = [0; N];
@@ -56,53 +58,36 @@ impl ConnectionParams {
         })
     }
 
+    #[cfg(test)]
     fn encode(self) -> [u8; 30] {
         self.to_bytes()
     }
 
+    #[cfg(test)]
     fn decode(bytes: &[u8; 30]) -> Result<Self, Error> {
         Self::from_bytes(bytes)
     }
 }
 
-impl QueuePair {
-    /// Exchange one 30-byte connection record in each direction, then connect this RC QP.
-    /// Both peers call this method on their own full-duplex control stream. The caller
-    /// establishes peer identity and sets I/O deadlines. Each end must be able to
-    /// buffer one 30-byte record (as TCP does). After interrupted stream I/O,
-    /// start a new exchange on a fresh stream. Custom protocols can use `connect` directly.
-    pub fn connect_over(&mut self, stream: &mut (impl Read + Write)) -> Result<(), Error> {
-        self.unconnected()?;
-        stream
-            .write_all(&self.parameters().encode())
-            .map_err(Error::ControlIo)?;
-        stream.flush().map_err(Error::ControlIo)?;
-        let mut peer = [0; 30];
-        stream.read_exact(&mut peer).map_err(Error::ControlIo)?;
-        self.connect(&ConnectionParams::decode(&peer)?)
-    }
-
-    /// Exchange the same records on a Tokio stream. A cancelled exchange may leave
-    /// partial bytes on the stream. Start another handshake on a fresh stream.
-    /// As with [Self::connect_over], each end must buffer one 30-byte record.
-    #[cfg(feature = "tokio")]
+#[cfg(feature = "tokio")]
+impl<T> Qp<Init, T> {
+    /// Exchange the 30-byte connection records on a Tokio stream and reach `RTS`.
     pub async fn connect_over_async(
-        &mut self,
+        self,
         stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
-    ) -> Result<(), Error> {
+    ) -> Result<Qp<Rts, T>, Error> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        self.unconnected()?;
         stream
-            .write_all(&self.parameters().encode())
+            .write_all(&self.params().to_bytes())
             .await
             .map_err(Error::ControlIo)?;
         stream.flush().await.map_err(Error::ControlIo)?;
-        let mut peer = [0; 30];
+        let mut peer = [0; ConnectionParams::WIRE_LEN];
         stream
             .read_exact(&mut peer)
             .await
             .map_err(Error::ControlIo)?;
-        self.connect(&ConnectionParams::decode(&peer)?)
+        self.connect(&ConnectionParams::from_bytes(&peer)?)
     }
 }
 

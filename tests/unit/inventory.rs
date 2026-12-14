@@ -38,3 +38,30 @@ fn linux_inventory_filters_invalid_routes_and_keeps_the_netdev_identity() {
     assert!(port_addresses(&root, "rxe0", 1, None).is_empty());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn negotiated_speed_decodes_xdr_and_leaves_unknown_values_unset() {
+    for (speed, width, expected) in [
+        (1, 1, Some(2500)),
+        (4, 2, Some(40000)),
+        (16, 4, Some(112000)),
+        (32, 8, Some(300000)),
+        (64, 2, Some(200000)),
+        (128, 2, Some(400000)),
+        (128, 16, Some(200000)),
+        (256, 2, Some(800000)),
+        (256, 1, Some(200000)),
+        (512, 2, None),
+        (0, 2, None),
+        (3, 2, None),
+        (128, 0, None),
+        (128, 3, None),
+    ] {
+        let attr = PortAttributes {
+            active_speed: speed,
+            active_width: width,
+            ..Default::default()
+        };
+        assert_eq!(link_speed_mbps(&attr), expected, "{speed}/{width}");
+    }
+}

@@ -1,7 +1,10 @@
-//! Linux RDMA port and GID inventory in the caller's sysfs and devfs namespaces.
+//! Linux RDMA port, GID, netdev, and link-speed inventory helpers.
+#![allow(unsafe_code)]
+
+use crate::Error;
+use crate::core::types::{Link, PortAttributes};
 use crate::resource::Result;
-use crate::{Error, Link};
-use std::{ffi::CStr, fs, net::Ipv6Addr, os::unix::fs::FileTypeExt, path::Path};
+use std::{ffi::CStr, fs, io, net::Ipv6Addr, os::unix::fs::FileTypeExt, path::Path};
 
 /// Port state and Linux network identity of a selectable unicast GID.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -13,6 +16,31 @@ pub struct PortAddress {
     pub link: Link,
     pub net_device: Option<String>,
     pub net_device_index: u32,
+}
+
+/// Compute nominal port link speed in Mb/s from `ibv_query_port` active speed and width.
+#[inline]
+pub fn link_speed_mbps(attr: &PortAttributes) -> Option<u64> {
+    let lane = match attr.active_speed {
+        1 => 2_500,
+        2 => 5_000,
+        4 | 8 => 10_000,
+        16 => 14_000,
+        32 => 25_000,
+        64 => 50_000,
+        128 => 100_000,
+        256 => 200_000,
+        _ => return None,
+    };
+    let lanes = match attr.active_width {
+        1 => 1,
+        2 => 4,
+        4 => 8,
+        8 => 12,
+        16 => 2,
+        _ => return None,
+    };
+    Some(lane * lanes)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -50,7 +78,9 @@ pub fn netdev_matches(index: u32, expected: Option<&str>) -> Result<bool> {
     if value.is_null() {
         return Err(Error::Native {
             operation: "if_indextoname",
-            code: super::failure(),
+            code: io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EIO),
         });
     }
     // SAFETY: on success the returned name is NUL terminated in our live buffer.
@@ -85,7 +115,7 @@ pub fn gid_metadata(
         Ok(kind) => kind,
         Err(Error::DeviceList(error))
             if link_layer == 1
-                && (error.kind() == std::io::ErrorKind::NotFound
+                && (error.kind() == io::ErrorKind::NotFound
                     || error.raw_os_error() == Some(libc::EINVAL)) =>
         {
             "IB/RoCE v1".into()
@@ -100,9 +130,7 @@ pub fn gid_metadata(
     };
     let net_device = match text(&attrs.join("ndevs").join(index.to_string())) {
         Ok(value) => value,
-        Err(Error::DeviceList(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            String::new()
-        }
+        Err(Error::DeviceList(error)) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error),
     };
     let index = if net_device.is_empty() {
@@ -118,6 +146,14 @@ pub fn gid_metadata(
             .ok_or(Error::Unsupported("invalid RDMA network device index"))?
     };
     Ok((kind, (!net_device.is_empty()).then_some(net_device), index))
+}
+
+/// List `(verbs_name, uverbs_dev_node)` pairs exported by `libibverbs` without opening any device.
+pub fn device_nodes() -> Result<Vec<(String, String)>> {
+    crate::sys::get()
+        .map_err(Error::Load)?
+        .device_nodes()
+        .map_err(Error::DeviceList)
 }
 
 /// Whether the uverbs character device is readable and writable under this devfs root.

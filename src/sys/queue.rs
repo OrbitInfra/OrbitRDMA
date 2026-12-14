@@ -150,16 +150,6 @@ impl Native {
             Err(Fault("ibv_modify_qp ERR", rc))
         }
     }
-    pub(crate) fn reset(&self, qp: Qp) -> std::result::Result<(), Fault> {
-        let attr = ffi::ibv_qp_attr {
-            qp_state: ffi::IBV_QPS_RESET,
-            ..Default::default()
-        };
-        match self.modify_raw(qp, attr, ffi::IBV_QP_STATE) {
-            0 => Ok(()),
-            code => Err(Fault("ibv_modify_qp RESET", code)),
-        }
-    }
     pub(crate) fn init(&self, qp: Qp, port: u8, access: u32) -> RdmaResult<()> {
         let attr = ffi::ibv_qp_attr {
             qp_state: ffi::IBV_QPS_INIT,
@@ -175,38 +165,6 @@ impl Native {
                 | ffi::IBV_QP_PORT
                 | ffi::IBV_QP_ACCESS_FLAGS,
             "ibv_modify_qp INIT",
-        )
-    }
-    pub(crate) fn start_ud(&self, qp: Qp, port: u8, qkey: u32, psn: u32) -> RdmaResult<()> {
-        self.modify(
-            qp,
-            ffi::ibv_qp_attr {
-                qp_state: ffi::IBV_QPS_INIT,
-                port_num: port,
-                qkey,
-                ..Default::default()
-            },
-            ffi::IBV_QP_STATE | ffi::IBV_QP_PKEY_INDEX | ffi::IBV_QP_PORT | ffi::IBV_QP_QKEY,
-            "ibv_modify_qp UD INIT",
-        )?;
-        self.modify(
-            qp,
-            ffi::ibv_qp_attr {
-                qp_state: ffi::IBV_QPS_RTR,
-                ..Default::default()
-            },
-            ffi::IBV_QP_STATE,
-            "ibv_modify_qp UD RTR",
-        )?;
-        self.modify(
-            qp,
-            ffi::ibv_qp_attr {
-                qp_state: ffi::IBV_QPS_RTS,
-                sq_psn: psn,
-                ..Default::default()
-            },
-            ffi::IBV_QP_STATE | ffi::IBV_QP_SQ_PSN,
-            "ibv_modify_qp UD RTS",
         )
     }
     pub(crate) fn connect(&self, qp: Qp, path: RcPath) -> RdmaResult<()> {

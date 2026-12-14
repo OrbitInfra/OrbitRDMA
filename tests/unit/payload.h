@@ -81,7 +81,7 @@ static int data_recv(struct ibv_qp *base, struct ibv_recv_wr *wr, struct ibv_rec
             *bad = bad_style == 1 ? NULL : bad_style == 2 ? &foreign : wr;
             return bad_style == 3 ? 0 : ENOMEM;
         }
-        if (q->stage != 3 || wr->num_sge < 1 || wr->num_sge > 8 || !valid_sge(q, wr->sg_list) || q->nrecv >= 128) {
+        if (q->stage < 1 || wr->num_sge < 1 || wr->num_sge > 8 || !valid_sge(q, wr->sg_list) || q->nrecv >= 128) {
             *bad = wr;
             return EINVAL;
         }
@@ -183,13 +183,18 @@ static int data_send(struct test_qp *q, struct ibv_send_wr *wr, struct ibv_send_
         else {
             uint64_t address = wr->wr.rdma.remote_addr;
             int writing = wr->opcode == IBV_WR_RDMA_WRITE;
+            struct test_qp *peer = find_qp(q->peer);
             struct test_mw *window = window_for(q->peer, wr->wr.rdma.rkey);
-            if (!orbit_allows(q->peer, wr->wr.rdma.rkey, address, s->length, writing) ||
-                window->qp->peer != q->qp.qp_num)
+            int ok_mw = orbit_allows(q->peer, wr->wr.rdma.rkey, address, s->length, writing) &&
+                        window && window->qp->peer == q->qp.qp_num;
+            int ok_mr = peer && peer->peer == q->qp.qp_num &&
+                        slab_mr_for(peer->qp.pd, wr->wr.rdma.rkey, address, s->length, writing) != NULL;
+            if (!ok_mw && !ok_mr)
                 wc.status = IBV_WC_REM_ACCESS_ERR;
             else if (writing) {
                 memcpy((void *)(uintptr_t)address, (const void *)(uintptr_t)s->addr, s->length);
-                window->late = NULL;
+                if (ok_mw)
+                    window->late = NULL;
             } else
                 memcpy((void *)(uintptr_t)s->addr, (const void *)(uintptr_t)address, s->length);
         }

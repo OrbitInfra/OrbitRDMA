@@ -1,33 +1,11 @@
 //! Adapted from OrbiTE's sys/memory.rs. Only the exact bound window grants remote access.
 use super::transfer::PostReceipt;
 use super::*;
-use crate::RemoteAccess;
 
 pub(crate) type Mr = Handle<ffi::ibv_mr>;
 pub(crate) type Mw = Handle<ffi::ibv_mw>;
 
-pub(crate) struct Bind {
-    pub mw: Mw,
-    pub mr: Mr,
-    pub address: u64,
-    pub length: usize,
-    pub access: RemoteAccess,
-}
 impl Native {
-    pub(crate) fn register(
-        &self,
-        pd: Pd,
-        ptr: NonNull<u8>,
-        len: usize,
-        bind: bool,
-    ) -> RdmaResult<Mr> {
-        let mut access = ffi::IBV_ACCESS_LOCAL_WRITE;
-        if bind {
-            access |= ffi::IBV_ACCESS_MW_BIND;
-        }
-        self.register_access(pd, ptr.as_ptr().cast(), len, access)
-    }
-
     pub(crate) fn register_access(
         &self,
         pd: Pd,
@@ -92,51 +70,6 @@ impl Native {
             destroy(slot, "ibv_dealloc_mw", close)?;
         }
         Ok(())
-    }
-    pub(crate) fn post_window(&self, qp: Qp, key: u32, binding: Option<Bind>) -> RdmaResult<()> {
-        let id = if binding.is_some() { 1 } else { 2 };
-        let binding = binding.map(|b| WindowBind {
-            mr: b.mr,
-            mw: b.mw,
-            address: b.address,
-            length: b.length,
-            access: match b.access {
-                RemoteAccess::Read => ffi::IBV_ACCESS_REMOTE_READ,
-                RemoteAccess::Write => ffi::IBV_ACCESS_REMOTE_WRITE,
-            },
-        });
-        let result = post_window(qp, id, key, binding)?;
-        check("ibv_post_send window", result.code)
-    }
-
-    pub(crate) fn completion(&self, cq: Cq, qpn: u32, bind: bool) -> RdmaResult<bool> {
-        let Some(wc) = self.poll_one(cq)? else {
-            return Ok(false);
-        };
-        let expected_id = if bind { 1 } else { 2 };
-        let expected_opcode = if bind {
-            ffi::IBV_WC_BIND_MW
-        } else {
-            ffi::IBV_WC_LOCAL_INV
-        };
-        match wc {
-            WorkCompletion::Error {
-                id,
-                qpn: which,
-                status,
-                ..
-            } if id == expected_id && which == qpn => Err(Error::Native {
-                operation: "window completion",
-                code: status as i32,
-            }),
-            WorkCompletion::Success {
-                id,
-                qpn: which,
-                opcode,
-                ..
-            } if id == expected_id && which == qpn && opcode == expected_opcode => Ok(true),
-            _ => Err(Error::Invalid("foreign window CQE or opcode")),
-        }
     }
 }
 

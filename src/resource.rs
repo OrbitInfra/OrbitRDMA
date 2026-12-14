@@ -42,10 +42,6 @@ impl<T: Cleanup> Owner<T> {
         }
         self.data.as_mut().ok_or(Error::Closed)
     }
-    /// Inspection for dependency-specific teardown receipts, including after an error.
-    pub(crate) fn retained(&self) -> Option<&T> {
-        self.data.as_ref()
-    }
     pub(crate) fn release(&mut self) -> Result<Option<T>> {
         self.retire().map_err(Fault::unquiesced)
     }

@@ -20,11 +20,10 @@ mod queue;
 pub(crate) mod shared;
 pub(crate) mod transfer;
 pub(crate) use device::{Context, Pd};
-pub(crate) use memory::{Bind, Mr, Mw};
-pub(crate) use memory::{WindowBind, post_window};
+pub(crate) use memory::{Mr, Mw, WindowBind, post_window};
 pub(crate) use queue::{Channel, Cq, Creation, Qp, RcPath};
 pub(crate) const RC_READ_WRITE: u32 = ffi::IBV_ACCESS_REMOTE_READ | ffi::IBV_ACCESS_REMOTE_WRITE;
-pub(crate) use transfer::{DataOpcode, WorkCompletion, local_key, storage};
+pub(crate) use transfer::local_key;
 
 // Private C layouts generated from the build host's verbs.h.
 #[allow(
@@ -79,37 +78,6 @@ macro_rules! exports {
                         .ok().map(|symbol| *symbol),
                     _library: library,
                 })
-            }
-        }
-
-        #[cfg(feature = "provider")]
-        pub(crate) mod callbacks {
-            use super::{c_char,c_int,c_uint,c_void,ffi};
-            $(
-            #[doc = concat!("Call the loaded rdma-core `", stringify!($name), "` export.")]
-            ///
-            /// # Safety
-            /// All inputs, parent lifetimes, exclusive output slots and destruction ordering
-            /// must satisfy the rdma-core contract for this function.
-            pub unsafe fn $name($($arg: $ty),*) -> $ret {
-                match crate::sys::get() {
-                    // SAFETY: the caller satisfies the named native contract and the table pins its code.
-                    Ok(api) => unsafe { (api.$name)($($arg),*) },
-                    Err(_) => {
-                        // SAFETY: errno belongs to this calling thread.
-                        unsafe { *libc::__errno_location() = libc::ENOSYS };
-                        $missing
-                    }
-                }
-            }
-            )+
-        }
-
-        #[cfg(feature = "provider")]
-        pub(crate) fn unavailable(error: &LoadError) -> &'static str {
-            match error {
-                $(LoadError::MissingSymbol(name) if *name == stringify!($name) => concat!("libibverbs.so.1: missing ", stringify!($name)),)+
-                _ => "libibverbs.so.1: could not load the host rdma-core library",
             }
         }
 
@@ -203,7 +171,6 @@ impl Native {
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative device count"))?;
         Ok(list)
     }
-    #[cfg(feature = "provider")]
     pub(crate) fn device_nodes(&self) -> io::Result<Vec<(String, String)>> {
         let list = self.list()?;
         let mut devices = Vec::new();
@@ -236,16 +203,6 @@ use crate::Error;
 use crate::resource::{Fault, Result as RdmaResult};
 
 pub(crate) struct Handle<T>(NonNull<T>);
-#[cfg(feature = "provider")]
-impl<T> Handle<T> {
-    /// The caller retains the correctly typed native object for every use of the token.
-    pub(crate) unsafe fn borrowed(raw: *mut c_void) -> Result<Self, i32> {
-        NonNull::new(raw.cast()).map(Self).ok_or(libc::EINVAL)
-    }
-    pub(crate) fn raw(self) -> *mut c_void {
-        self.0.as_ptr().cast()
-    }
-}
 impl<T> Copy for Handle<T> {}
 impl<T> Clone for Handle<T> {
     fn clone(&self) -> Self {

@@ -152,6 +152,18 @@ impl ProtectionDomain {
         Ok(())
     }
 
+    /// Query raw `ibv_query_port` attributes for the selected port.
+    pub fn query_port_attributes(&self) -> Result<crate::PortAttributes> {
+        let (api, ctx, _) = self.inner.native()?;
+        api.query_port_attributes(ctx, self.inner.port.number)
+    }
+
+    /// Query the effective port link speed in Mb/s via `ibv_query_port_speed`, if exported.
+    pub fn query_port_speed(&self) -> Result<Option<u64>> {
+        let (api, ctx, _) = self.inner.native()?;
+        api.query_port_speed(ctx, self.inner.port.number)
+    }
+
     /// Close this protection domain. Returns `Error::Busy` while any child handle
     /// or clone still references it.
     pub fn close(mut self) -> Result<()> {

@@ -1,45 +1,40 @@
-//! Unified, zero-allocation RDMA core layer shared by both transfer engines
-//! (such as OrbiTE) and the safe host-buffer API.
+//! Unified zero-allocation RDMA core engine.
 //!
-//! Architecture:
-//! - [`ProtectionDomain`]: device context, port/GID, lock-free atomic [`Limits`]/[`Usage`], async events
-//! - [`MemoryRegion`]: first-class static slab MR (0-RTT `rkey`, host/GPU raw ptr, IOVA `dmabuf`)
-//! - [`MemoryWindow`]: optional Type-2B memory window with PD-scoped `KeyHistory`
-//! - [`CompletionQueue`]: zero-alloc batch polling and poll-arm-wait completion channel
-//! - [`Qp`]: Type-State RC queue pair (`Qp<Init, T>` -> `Qp<Rts, T>`) backed by O(1) [`SlotRing`]
-//! - [`CqGroup`]: shared CQ with O(1) flat array dispatch via `WrId::tag` (zero `HashMap`)
-//! - [`SharedReceiveQueue`]: shared receive pool backed by the same [`SlotRing`]
+//! Layers directly over `src/sys/` with:
+//! - O(1) fixed-capacity [`SlotRing`] with intrusive freelist & `(tag, gen, slot)` `wr_id` encoding
+//! - Lock-free atomic budget accounting ([`Limits`], [`Usage`])
+//! - First-class static-slab [`MemoryRegion`] (0-RTT RDMA READ/WRITE) + optional Type-2B [`MemoryWindow`]
+//! - Type-State RC Queue Pair ([`Qp`] with [`Init`] -> [`Rts`])
+//! - Shared CQ [`CqGroup`] with O(1) tag-indexed dispatch (zero `HashMap`)
+//! - Shared Receive Queue [`SharedReceiveQueue`]
+//! - Linux sysfs/devfs [`inventory`] discovery and port link-speed queries
+#![deny(unsafe_code)]
 
-pub mod budget;
-#[cfg(target_os = "linux")]
+pub(crate) mod budget;
 pub mod cq;
-#[cfg(target_os = "linux")]
 pub mod device;
-#[cfg(target_os = "linux")]
 pub mod group;
-#[cfg(target_os = "linux")]
+pub mod inventory;
 pub mod mr;
-#[cfg(target_os = "linux")]
 pub mod qp;
 pub mod ring;
-#[cfg(target_os = "linux")]
 pub mod srq;
+pub mod types;
 pub mod wr;
 
 pub use budget::{Limits, Usage};
-#[cfg(target_os = "linux")]
 pub use cq::CompletionQueue;
-#[cfg(target_os = "linux")]
 pub use device::{AsyncEvent, ProtectionDomain};
-#[cfg(target_os = "linux")]
 pub use group::{CqGroup, MemberId};
-#[cfg(target_os = "linux")]
+pub use inventory::{PortAddress, link_speed_mbps};
 pub use mr::{AccessFlags, MemoryRegion, MemoryWindow};
-#[cfg(target_os = "linux")]
 pub use qp::{Init, Qp, QpBuilder, Rts};
-pub use ring::{MAX_SLOTS, NONE, Retired, SlotOp, SlotRing, WrId};
-#[cfg(target_os = "linux")]
+pub use ring::{SlotOp, SlotRing, WrId};
 pub use srq::SharedReceiveQueue;
+pub use types::{
+    AtomicOperation, ConnectionParams, DeviceCapabilities, Link, Port, PortAttributes,
+    QueueCapabilities, RemoteAccess, RemoteDescriptor,
+};
 pub use wr::{
     Completed, CompletionStatus, Cqe, PostOutcome, RecvWr, RemoteAddr, SendFlags, SendOp, SendWr,
     Sge, SgeList,

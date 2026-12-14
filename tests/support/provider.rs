@@ -1,5 +1,5 @@
 //! Controls for the test-owned, dynamically loaded CPU provider.
-#![allow(unsafe_code)]
+#![allow(dead_code, unsafe_code)]
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char};
 use std::{fs, path::PathBuf, process::Command};
