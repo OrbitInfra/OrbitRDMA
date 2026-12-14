@@ -150,16 +150,6 @@ impl Native {
             Err(Fault("ibv_modify_qp ERR", rc))
         }
     }
-    pub(crate) fn reset(&self, qp: Qp) -> std::result::Result<(), Fault> {
-        let attr = ffi::ibv_qp_attr {
-            qp_state: ffi::IBV_QPS_RESET,
-            ..Default::default()
-        };
-        match self.modify_raw(qp, attr, ffi::IBV_QP_STATE) {
-            0 => Ok(()),
-            code => Err(Fault("ibv_modify_qp RESET", code)),
-        }
-    }
     pub(crate) fn init(&self, qp: Qp, port: u8, access: u32) -> RdmaResult<()> {
         let attr = ffi::ibv_qp_attr {
             qp_state: ffi::IBV_QPS_INIT,
