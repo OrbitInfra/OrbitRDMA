@@ -1,10 +1,12 @@
 //! Synchronous rdma-core CM endpoints. The default verbs path never loads librdmacm.
 use super::*;
+use crate::core::wr::{Cqe, PostOutcome, RecvWr, SendWr, Sge};
 use crate::resource::{Cleanup, Owner};
-use crate::verbs::{Opcode, WorkRequest};
-use crate::{PostStatus, operation::reserve_ids};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{ffi::CString, net::SocketAddr};
 mod queue;
+
+static CM_WR_ID: AtomicU64 = AtomicU64::new(1);
 
 type Id = *mut ffi::rdma_cm_id;
 type Addr = *mut ffi::rdma_addrinfo;
@@ -212,41 +214,39 @@ impl Connection {
         let Some(p) = &self.pending else {
             return Ok(None);
         };
-        let Some(wc) = self
-            .verbs
-            .poll_one(if p.receive { self.recv } else { self.send })?
-        else {
+        let mut cqe = [Cqe::default(); 1];
+        let count = self.verbs.poll_cq_core(
+            if p.receive { self.recv } else { self.send },
+            &mut cqe,
+            false,
+        )?;
+        if count == 0 {
             return Ok(None);
-        };
+        }
+        let wc = cqe[0];
         // SAFETY: the connection owns the QP through every outstanding message.
         let expected_qpn = unsafe { (*self.qp.0.as_ptr()).qp_num };
-        let result = match wc {
-            WorkCompletion::Success {
-                id,
-                qpn,
-                opcode,
-                bytes,
-                ..
-            } if id == p.id
-                && qpn == expected_qpn
-                && opcode
-                    == if p.receive {
-                        ffi::IBV_WC_RECV
-                    } else {
-                        ffi::IBV_WC_SEND
-                    }
-                && (!p.receive || bytes as usize <= p.bytes.len()) =>
+        let expected_opcode = if p.receive {
+            ffi::IBV_WC_RECV
+        } else {
+            ffi::IBV_WC_SEND
+        };
+        let result = if wc.wr_id == p.id && wc.qpn == expected_qpn {
+            if !wc.is_success() {
+                Err(wc.status)
+            } else if wc.opcode == expected_opcode
+                && (!p.receive || wc.bytes as usize <= p.bytes.len())
             {
                 Ok(if p.receive {
-                    bytes as usize
+                    wc.bytes as usize
                 } else {
                     p.bytes.len()
                 })
+            } else {
+                return Err(Error::Invalid("foreign or malformed CM completion"));
             }
-            WorkCompletion::Error {
-                id, qpn, status, ..
-            } if id == p.id && qpn == expected_qpn => Err(status),
-            _ => return Err(Error::Invalid("foreign or malformed CM completion")),
+        } else {
+            return Err(Error::Invalid("foreign or malformed CM completion"));
         };
         Ok(Some(result))
     }
@@ -326,13 +326,13 @@ impl CmConnection {
             flushing: false,
         })))
     }
-    pub fn send(&mut self, bytes: Vec<u8>) -> RdmaResult<PostStatus> {
+    pub fn send(&mut self, bytes: Vec<u8>) -> RdmaResult<PostOutcome> {
         self.post(bytes, false)
     }
-    pub fn receive(&mut self, buffer: Vec<u8>) -> RdmaResult<PostStatus> {
+    pub fn receive(&mut self, buffer: Vec<u8>) -> RdmaResult<PostOutcome> {
         self.post(buffer, true)
     }
-    fn post(&mut self, mut bytes: Vec<u8>, receive: bool) -> RdmaResult<PostStatus> {
+    fn post(&mut self, mut bytes: Vec<u8>, receive: bool) -> RdmaResult<PostOutcome> {
         let d = self.0.get_mut()?;
         if d.flushing {
             return Err(Error::Closed);
@@ -344,30 +344,42 @@ impl CmConnection {
             .ok()
             .filter(|n| *n > 0)
             .ok_or(Error::Invalid("CM message length"))?;
-        let id = reserve_ids(1)?;
+        let id = CM_WR_ID.fetch_add(1, Ordering::Relaxed);
         let ptr = NonNull::new(bytes.as_mut_ptr()).ok_or(Error::Invalid("CM message address"))?;
-        let mr = d.verbs.register(d.pd, ptr, bytes.len(), false)?;
-        let mut wr = WorkRequest::new(
-            id,
-            if receive {
-                Opcode::Receive
-            } else {
-                Opcode::Send
-            },
-            ptr.as_ptr() as usize as u64,
-            length,
-            local_key(mr),
-        );
+        let mr = d.verbs.register_access(
+            d.pd,
+            ptr.as_ptr().cast(),
+            bytes.len(),
+            ffi::IBV_ACCESS_LOCAL_WRITE,
+        )?;
+        let sge = Sge::new(ptr.as_ptr() as usize as u64, length, local_key(mr));
         d.pending = Some(Posted {
             id,
             receive,
             bytes,
             mr: Some(mr),
         });
-        let posted = d.verbs.post_payload(d.qp, std::slice::from_mut(&mut wr));
+        let posted = if receive {
+            let wr = RecvWr::new(sge);
+            d.verbs.post_recv_core(d.qp, &[id], &[wr])
+        } else {
+            let wr = SendWr::send(sge);
+            d.verbs
+                .post_send_core(d.qp, &[id], &[wr], &[true], &[false])
+        };
         match posted {
-            Ok(r) if r.accepted == Some(1) && r.code == 0 => Ok(PostStatus::Complete),
-            Ok(r) if r.accepted != Some(0) => Ok(PostStatus::Uncertain { code: r.code }),
+            Ok(r) if r.accepted == Some(1) && r.code == 0 => Ok(PostOutcome {
+                accepted: 1,
+                rejected: 0,
+                uncertain: false,
+                code: 0,
+            }),
+            Ok(r) if r.accepted != Some(0) => Ok(PostOutcome {
+                accepted: 1,
+                rejected: 0,
+                uncertain: true,
+                code: r.code,
+            }),
             other => {
                 let err = match other {
                     Err(e) => e,

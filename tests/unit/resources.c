@@ -34,6 +34,7 @@ struct test_qp {
 };
 struct test_mr {
     struct ibv_mr mr;
+    uint32_t access;
     uint8_t *late;
     struct test_qp *late_qp;
     struct test_mr *next;
@@ -56,6 +57,17 @@ static uint32_t next_lkey = 31;
 static struct test_mw *window_for(uint32_t qpn, uint32_t key) {
     for (struct test_mw *w = all_mws; w; w = w->next)
         if (w->valid && w->qp && w->qp->qp.qp_num == qpn && w->key == key) return w;
+    return NULL;
+}
+static struct test_mr *slab_mr_for(struct ibv_pd *pd, uint32_t key, uint64_t address, uint64_t n, int write) {
+    uint32_t need = write ? IBV_ACCESS_REMOTE_WRITE : IBV_ACCESS_REMOTE_READ;
+    for (struct test_mr *e = all_mrs; e; e = e->next) {
+        struct ibv_mr *m = &e->mr;
+        uint64_t start = (uintptr_t)m->addr;
+        if (m->pd == pd && m->rkey == key && (e->access & need) &&
+            n && n <= m->length && address >= start && address - start <= m->length - n)
+            return e;
+    }
     return NULL;
 }
 int orbit_allows(uint32_t qpn, uint32_t key, uint64_t address, uint64_t n, int write) {
@@ -398,11 +410,12 @@ int ibv_destroy_cq(struct ibv_cq *c) {
     free(c);
     return 0;
 }
-static struct ibv_mr *new_mr(struct ibv_pd *p, void *a, size_t n) {
+static struct ibv_mr *new_mr(struct ibv_pd *p, void *a, size_t n, int flags) {
     struct test_mr *entry = calloc(1, sizeof(*entry));
     if (!entry)
         return NULL;
     entry->next = all_mrs;
+    entry->access = (uint32_t)flags;
     all_mrs = entry;
     struct ibv_mr *m = &entry->mr;
     m->lkey = ++next_lkey;
@@ -410,23 +423,26 @@ static struct ibv_mr *new_mr(struct ibv_pd *p, void *a, size_t n) {
     m->context = p->context;
     m->addr = a;
     m->length = n;
-    m->rkey = 0xdead;
+    m->rkey = (m->lkey << 8) | 0x5au;
     return m;
 }
 struct ibv_mr *ibv_reg_mr(struct ibv_pd *p, void *a, size_t n, int flags) {
-    if (event("mr") ||
-        (flags != IBV_ACCESS_LOCAL_WRITE && flags != (IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_MW_BIND)))
+    int allowed = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_WRITE |
+                  IBV_ACCESS_REMOTE_ATOMIC | IBV_ACCESS_MW_BIND;
+    if (event("mr") || (flags & ~allowed) != 0)
         return NULL;
-    return new_mr(p, a, n);
+    return new_mr(p, a, n, flags);
 }
 struct ibv_mr *ibv_reg_dmabuf_mr(struct ibv_pd *p, uint64_t off, size_t n, uint64_t addr, int fd, int flags) {
+    int allowed = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_WRITE |
+                  IBV_ACCESS_REMOTE_ATOMIC | IBV_ACCESS_MW_BIND;
     if (event("dmabuf")) { errno = EOPNOTSUPP; return NULL; }
-    if (fcntl(fd, F_GETFD) < 0 || off != 32 || (addr & 0xffff) != off || n != 64 || flags != IBV_ACCESS_LOCAL_WRITE) {
+    if (fcntl(fd, F_GETFD) < 0 || off != 32 || (addr & 0xffff) != off || n != 64 || (flags & ~allowed) != 0) {
         errno = EINVAL;
         return NULL;
     }
     /* rdma-core writes the dma-buf offset into mr->addr after registration. */
-    return new_mr(p, (void *)(uintptr_t)off, n);
+    return new_mr(p, (void *)(uintptr_t)off, n, flags);
 }
 int ibv_dereg_mr(struct ibv_mr *m) {
     if (event("free_mr"))

@@ -1,15 +1,15 @@
 [package]
 name = "orbit-rdma"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Linux RC RDMA transfers with registered host buffers and explicit completion receipts"
+description = "Zero-allocation Linux RC RDMA core and safe host-buffer facade"
 license = "Apache-2.0"
 repository = "https://github.com/OrbitInfra/OrbitRDMA"
 keywords = ["rdma", "infiniband", "roce", "verbs"]
 categories = ["network-programming"]
 readme = "README.md"
-include = ["src/**", "tests/**", "build.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "docs/development-plan.md"]
+include = ["src/**", "tests/**", "build.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [[example]]
 name = "host_peer"
@@ -20,12 +20,20 @@ name = "async_peer"
 path = "tests/package/async_peer.rs"
 required-features = ["tokio"]
 
+[[example]]
+name = "cm_peer"
+path = "tests/package/cm_peer.rs"
+required-features = ["cm"]
+
+[[example]]
+name = "dmabuf_registration"
+path = "tests/package/dmabuf_registration.rs"
+required-features = ["dmabuf"]
+
 [features]
 default = []
 cm = []
-provider = []
-dmabuf = ["provider"]
-mlx5 = ["dmabuf"]
+dmabuf = []
 tokio = ["dep:tokio"]
 
 [dependencies]
@@ -46,22 +54,3 @@ unsafe_code = "deny"
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
-
-[[example]]
-name = "advanced_peer"
-path = "tests/package/advanced_peer.rs"
-
-[[example]]
-name = "cm_peer"
-path = "tests/package/cm_peer.rs"
-required-features = ["cm"]
-
-[[example]]
-name = "dmabuf_registration"
-path = "tests/package/dmabuf_registration.rs"
-required-features = ["dmabuf"]
-
-[[example]]
-name = "cm_queue_peer"
-path = "tests/package/cm_queue_peer.rs"
-required-features = ["cm"]

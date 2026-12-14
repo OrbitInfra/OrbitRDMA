@@ -297,6 +297,8 @@ impl<T> QpBuilder<T> {
             _send_cq: send_cq.clone(),
             _recv_cq: recv_cq.clone(),
             srq_attached,
+            #[cfg(feature = "cm")]
+            cm: None,
         });
         let creation = sys::Creation {
             send_depth: self.send_depth,
@@ -364,11 +366,15 @@ struct QpNative {
     _send_cq: Arc<CqAnchor>,
     _recv_cq: Arc<CqAnchor>,
     srq_attached: Option<Arc<AtomicUsize>>,
+    #[cfg(feature = "cm")]
+    cm: Option<sys::cm::Endpoint>,
 }
 
 impl Cleanup for QpNative {
     fn cleanup(&mut self) -> std::result::Result<(), Fault> {
         sys::destroy(&mut self.qp, "ibv_destroy_qp", self.api.ibv_destroy_qp)?;
+        #[cfg(feature = "cm")]
+        self.cm.take();
         if let Some(attached) = self.srq_attached.take() {
             attached.fetch_sub(1, Ordering::AcqRel);
         }
@@ -647,6 +653,54 @@ impl<T> Qp<Init, T> {
             .read_exact(&mut peer_bytes)
             .map_err(Error::ControlIo)?;
         self.connect(&ConnectionParams::from_bytes(&peer_bytes)?)
+    }
+
+    /// Connect this `Init` QP to a remote [`crate::cm::CmListener`] using standard RDMA-CM.
+    #[cfg(feature = "cm")]
+    pub fn connect_cm(self, addr: std::net::SocketAddr) -> Result<Qp<Rts, T>> {
+        let ep = sys::cm::Endpoint::create(addr, false, false)?;
+        self.establish_cm(ep, false)
+    }
+
+    #[cfg(feature = "cm")]
+    pub(crate) fn establish_cm(
+        mut self,
+        endpoint: sys::cm::Endpoint,
+        passive: bool,
+    ) -> Result<Qp<Rts, T>> {
+        let (_, qp, pd) = self.live_qp()?;
+        let (local, peer) = match endpoint.establish_core_qp(
+            &pd,
+            qp,
+            self.srq.is_some(),
+            self.atomics,
+            self.local,
+            passive,
+        ) {
+            Ok(pair) => pair,
+            Err(err) => {
+                drop(endpoint);
+                return Err(self.native.rollback(err));
+            }
+        };
+        if let Ok(r) = self.native.get_mut() {
+            r.cm = Some(endpoint);
+        }
+        Ok(Qp {
+            native: self.native,
+            owned_cq: self.owned_cq,
+            sq: self.sq,
+            rq: self.rq,
+            srq: self.srq,
+            local,
+            peer: Some(peer),
+            caps: self.caps,
+            signal_interval: self.signal_interval,
+            max_sge: self.max_sge,
+            atomics: self.atomics,
+            last_read: self.last_read,
+            _state: PhantomData,
+        })
     }
 }
 
@@ -1073,6 +1127,40 @@ impl<T> Qp<Rts, T> {
             };
             if !woken {
                 return self.poll(&mut on_done);
+            }
+        }
+    }
+
+    /// Asynchronously drive this QP's owned completion channel on a Tokio I/O runtime.
+    ///
+    /// Returns immediately with `0` if no work is in flight, or after completing at least one CQE.
+    #[cfg(feature = "tokio")]
+    pub async fn wait_progress_async(
+        &mut self,
+        mut on_done: impl FnMut(Completed<T>),
+    ) -> Result<usize> {
+        loop {
+            let n = self.poll(&mut on_done)?;
+            if n > 0 || self.in_flight() == 0 {
+                return Ok(n);
+            }
+            {
+                let cq = self
+                    .owned_cq
+                    .as_mut()
+                    .ok_or(Error::Invalid("QP uses an external shared CQ"))?;
+                cq.arm()?;
+            }
+            let n = self.poll(&mut on_done)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            {
+                let cq = self
+                    .owned_cq
+                    .as_mut()
+                    .ok_or(Error::Invalid("QP uses an external shared CQ"))?;
+                cq.wait_event_async().await?;
             }
         }
     }

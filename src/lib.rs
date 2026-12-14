@@ -1,11 +1,13 @@
-//! Linux RC RDMA transfers with registered host buffers and explicit completion receipts.
-//! Exchange [`ConnectionParams`] over your control channel. Grant independent
-//! ranges on the same QP with [`QueuePair::expose_window`] and poll
-//! [`SharedWindow::revoke`] to learn when a range may be borrowed again.
-//! [`QueuePair::expose`] dedicates a connected QP to a single grant.
-//! Use [`QueuePair::submit`] to post READ, WRITE, SEND or RECV. Drive the CQ with
-//! [`QueuePair::progress`] or [`Operation::wait_until`] and recover each range with
-//! [`Operation::try_reclaim`].
+//! High-performance Linux RDMA library built on a unified zero-allocation core.
+//!
+//! Architecture:
+//! - [`core`]: zero-allocation, lock-free O(1) slot rings, static slab [`MemoryRegion`]
+//!   (0-RTT RDMA READ/WRITE) + optional Type-2B [`MemoryWindow`], Type-State RC QPs
+//!   ([`Qp<Init, T>`] -> [`Qp<Rts, T>`]), O(1) tag-routed [`CqGroup<T>`], and
+//!   [`SharedReceiveQueue<T>`].
+//! - [`safe`]: thin lock-free safe host-buffer facade ([`HostBuffer`], [`RegisteredBuffer`],
+//!   [`BufferLoan`]) directly over [`core`].
+//! - [`cm`] *(optional feature `cm`)*: blocking standard RDMA-CM connection management.
 #![deny(unsafe_code)]
 
 #[cfg(not(target_os = "linux"))]
@@ -14,62 +16,29 @@ compile_error!("orbit-rdma requires a Linux target and rdma-core development hea
 #[cfg(target_os = "linux")]
 pub mod core;
 #[cfg(target_os = "linux")]
-mod device;
-#[cfg(target_os = "linux")]
 mod handshake;
 #[cfg(target_os = "linux")]
 mod keys;
 #[cfg(target_os = "linux")]
-mod memory;
-#[cfg(target_os = "linux")]
-mod operation;
-#[cfg(all(target_os = "linux", feature = "provider"))]
-pub mod provider;
-#[cfg(target_os = "linux")]
-mod queue;
-#[cfg(target_os = "linux")]
 mod resource;
 #[cfg(target_os = "linux")]
+pub mod safe;
+#[cfg(target_os = "linux")]
 mod sys;
-#[cfg(target_os = "linux")]
-mod window;
 
 #[cfg(target_os = "linux")]
-pub use device::{Device, DeviceCapabilities, Limits, Link, Port, SharedQueueUsage, Usage};
-#[cfg(target_os = "linux")]
-pub use memory::{
-    HostBuffer, Permissions, ReadRange, RegisteredMemory, RegisteredRange, WriteRange,
+pub use core::{
+    AccessFlags, AsyncEvent, AtomicOperation, Budget, Completed, CompletionQueue, CompletionStatus,
+    ConnectionParams, CqGroup, Cqe, DeviceCapabilities, Init, Limits, Link, MemberId, MemoryRegion,
+    MemoryWindow, Port, PortAddress, PortAttributes, PostOutcome, ProtectionDomain, Qp, QpBuilder,
+    QueueCapabilities, RecvWr, RemoteAccess, RemoteAddr, RemoteDescriptor, Rts, SendFlags, SendOp,
+    SendWr, Sge, SgeList, SharedQueueUsage, SharedReceiveQueue, SlotOp, SlotRing, Usage, WrId,
+    inventory, link_speed_mbps,
 };
 #[cfg(target_os = "linux")]
-pub use operation::{
-    Completion, DatagramAddress, DatagramQueue, DatagramReceipt, Immediate, InlineSubmission,
-    Operation, Outcome, PolledSend, PostStatus, Reclaim, Rejected, RejectedOne, Request,
-    SharedReceiveQueue, SingleSubmission, Submission, Transfer, TransferFailure,
-    VectoredSubmission,
-};
-#[cfg(target_os = "linux")]
-pub use queue::group::{CompletionGroup, QueueId};
-#[cfg(target_os = "linux")]
-pub use queue::{ConnectionParams, QueueCapabilities, QueueConfig, QueueOptions, QueuePair};
-#[cfg(target_os = "linux")]
-pub use verbs::AtomicOperation;
-#[cfg(target_os = "linux")]
-pub use window::{
-    AtomicTarget, AtomicWindow, RemoteAccess, RemoteDescriptor, RemoteWindow, SharedWindow,
-};
+pub use safe::{BufferLoan, HostBuffer, ReadGuard, RegisteredBuffer, WriteGuard};
 
-/// Submit work and poll completions on RC queues owned by another verbs runtime.
-/// Callers retain their QP, CQ, memory registrations and DMA loans. Applications
-/// using OrbitRDMA-owned memory can use the safe [`QueuePair`] API.
-#[cfg(target_os = "linux")]
-pub mod verbs {
-    pub use crate::sys::transfer::{
-        AtomicOperation, CompletionBatch, CompletionEntry, Opcode, PostReceipt, Segment,
-        WorkCompletion, WorkRequest, poll, poll_batch, poll_entry, post,
-    };
-}
-
-/// Blocking standard RDMA-CM connection management with completion-driven messages.
+/// Blocking standard RDMA-CM connection management.
 #[cfg(all(target_os = "linux", feature = "cm"))]
 pub mod cm {
     pub use crate::sys::cm::{CmConnection, CmListener, CmMessage};
@@ -157,7 +126,7 @@ impl error::Error for Error {
     }
 }
 
-/// Lists device names reported by libibverbs, without opening a device.
+/// Lists device names reported by `libibverbs`, without opening a device.
 ///
 /// The first call loads the runtime and caches the result for the process
 /// lifetime. Each successful call takes a fresh inventory. An empty list is a

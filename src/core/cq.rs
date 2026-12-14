@@ -62,6 +62,12 @@ impl CqAnchor {
     }
 }
 
+#[cfg(feature = "tokio")]
+struct AsyncNotifier {
+    runtime: tokio::runtime::Id,
+    channel: tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
+}
+
 /// Owned verbs completion queue with optional completion-event channel.
 ///
 /// Supports zero-allocation batch polling ([`CompletionQueue::poll`]) and
@@ -72,6 +78,8 @@ pub struct CompletionQueue {
     anchor: Arc<CqAnchor>,
     capacity: u32,
     armed: bool,
+    #[cfg(feature = "tokio")]
+    notifier: Option<AsyncNotifier>,
 }
 
 impl ProtectionDomain {
@@ -131,6 +139,8 @@ impl ProtectionDomain {
             }),
             capacity,
             armed: false,
+            #[cfg(feature = "tokio")]
+            notifier: None,
         })
     }
 }
@@ -209,6 +219,57 @@ impl CompletionQueue {
             self.armed = false;
         }
         Ok(got)
+    }
+
+    /// Asynchronously wait for one completion channel notification on a Tokio I/O runtime.
+    #[cfg(feature = "tokio")]
+    pub async fn wait_event_async(&mut self) -> Result<()> {
+        use tokio::io::{Interest, unix::AsyncFd};
+        use tokio::runtime::Handle;
+
+        const CHANNEL_READY: Interest = Interest::READABLE.add(Interest::ERROR);
+        let reactor_error = |error: std::io::Error| Error::Native {
+            operation: "Tokio completion channel",
+            code: error.raw_os_error().unwrap_or(libc::EIO),
+        };
+
+        let ch = self
+            .anchor
+            .channel
+            .ok_or(Error::Unsupported("completion channel"))?;
+        loop {
+            let runtime = Handle::try_current()
+                .map_err(|_| Error::Invalid("Tokio I/O runtime required"))?
+                .id();
+            let notifier = match &mut self.notifier {
+                Some(notifier) if notifier.runtime == runtime => notifier,
+                slot => {
+                    let fd = sys::Native::notification_fd(ch)?;
+                    let channel =
+                        AsyncFd::with_interest(fd, CHANNEL_READY).map_err(reactor_error)?;
+                    slot.insert(AsyncNotifier { runtime, channel })
+                }
+            };
+            let mut ready = notifier
+                .channel
+                .ready(CHANNEL_READY)
+                .await
+                .map_err(reactor_error)?;
+            match self.anchor.api.consume_event(ch, self.anchor.cq) {
+                Ok(true) => {
+                    self.armed = false;
+                    return Ok(());
+                }
+                Ok(false) if ready.ready().is_error() || ready.ready().is_read_closed() => {
+                    return Err(Error::Native {
+                        operation: "completion channel closed",
+                        code: libc::EIO,
+                    });
+                }
+                Ok(false) => ready.clear_ready(),
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     /// Explicitly destroy this CQ. Returns `Error::Busy` while any QP still references it.

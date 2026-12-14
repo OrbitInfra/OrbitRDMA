@@ -12,6 +12,7 @@ use crate::core::device::{PdInner, ProtectionDomain};
 use crate::core::wr::{RemoteAddr, Sge};
 use crate::resource::{Cleanup, Fault, Owner, Result};
 use crate::{Error, sys};
+use std::any::Any;
 use std::ffi::c_void;
 #[cfg(feature = "dmabuf")]
 use std::os::fd::RawFd;
@@ -56,7 +57,7 @@ struct MrNative {
     api: &'static sys::Native,
     mr: Option<sys::Mr>,
     len: usize,
-    _owner: Option<Box<dyn Send + Sync>>,
+    owner: Option<Box<dyn Any + Send + Sync>>,
 }
 
 impl Cleanup for MrNative {
@@ -94,7 +95,7 @@ impl ProtectionDomain {
         addr: *mut c_void,
         len: usize,
         access: AccessFlags,
-        owner: Option<Box<dyn Send + Sync>>,
+        owner: Option<Box<dyn Any + Send + Sync>>,
     ) -> Result<MemoryRegion> {
         let iova = addr as usize as u64;
         if len == 0 || iova == 0 || iova.checked_add(len as u64).is_none() {
@@ -120,7 +121,7 @@ impl ProtectionDomain {
                 api,
                 mr: Some(mr),
                 len,
-                _owner: owner,
+                owner,
             }),
             iova,
             len,
@@ -147,7 +148,7 @@ impl ProtectionDomain {
         len: usize,
         fd: RawFd,
         access: AccessFlags,
-        owner: Option<Box<dyn Send + Sync>>,
+        owner: Option<Box<dyn Any + Send + Sync>>,
     ) -> Result<MemoryRegion> {
         if len == 0
             || iova.checked_add(len as u64).is_none()
@@ -172,7 +173,7 @@ impl ProtectionDomain {
                 api,
                 mr: Some(mr),
                 len,
-                _owner: owner,
+                owner,
             }),
             iova,
             len,
@@ -262,6 +263,11 @@ impl MemoryRegion {
     pub fn deregister(mut self) -> Result<()> {
         self.native.release()?;
         Ok(())
+    }
+
+    /// Explicitly deregister this MR and return the caller-supplied `owner` on success.
+    pub fn deregister_owner(mut self) -> Result<Option<Box<dyn Any + Send + Sync>>> {
+        Ok(self.native.release()?.and_then(|mut n| n.owner.take()))
     }
 }
 

@@ -244,6 +244,26 @@ impl<T> CqGroup<T> {
         first_err.map_or(Ok(count), Err)
     }
 
+    /// Asynchronously wait on the shared CQ's completion channel and dispatch completions in O(1).
+    #[cfg(feature = "tokio")]
+    pub async fn wait_progress_async(
+        &mut self,
+        mut on_done: impl FnMut(MemberId, Completed<T>),
+    ) -> Result<usize> {
+        loop {
+            let n = self.poll(&mut on_done)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            self.cq.arm()?;
+            let n = self.poll(&mut on_done)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            self.cq.wait_event_async().await?;
+        }
+    }
+
     /// Close one member QP and return any drained tokens.
     pub fn close_member(&mut self, id: MemberId) -> Result<Vec<Completed<T>>> {
         let slot = self.slot_mut(id)?;

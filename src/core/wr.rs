@@ -104,6 +104,16 @@ impl RemoteAddr {
     }
 }
 
+impl From<crate::core::types::RemoteDescriptor> for RemoteAddr {
+    #[inline]
+    fn from(d: crate::core::types::RemoteDescriptor) -> Self {
+        Self {
+            addr: d.address,
+            rkey: d.rkey,
+        }
+    }
+}
+
 /// Operation kind for a send-queue work request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendOp {

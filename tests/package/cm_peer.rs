@@ -1,66 +1,74 @@
-//! Standard CM listen/connect and message completion over the provider-selected route.
-#![forbid(unsafe_code)]
-use orbit_rdma::{Error, PostStatus, cm::*};
+//! RDMA-CM peer example using `CmListener::accept_qp` and `Qp::connect_cm`.
+use orbit_rdma::{
+    AccessFlags, BufferLoan, CompletionStatus, HostBuffer, Limits, ProtectionDomain, QpBuilder,
+    RecvWr, SendWr, cm::CmListener,
+};
 use std::{
+    error::Error,
     net::SocketAddr,
     time::{Duration, Instant},
 };
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn complete(q: &mut CmConnection) -> Result<CmMessage> {
-    let end = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < end {
-        if let Some(m) = q.poll()? {
-            return Ok(m);
-        }
-        std::thread::yield_now();
-    }
-    Err("CM completion deadline".into())
-}
-fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let role = args.next().ok_or("missing role")?;
-    let addr: SocketAddr = args
-        .next()
-        .ok_or("missing numeric RDMA interface address")?
-        .parse()?;
-    let mut q = match role.as_str() {
-        "listen" => {
-            let mut l = CmListener::bind(addr, 4)?;
-            let mut actual = addr;
-            actual.set_port(l.local_port());
-            println!("Listening on {actual}");
-            l.accept()?
-        }
-        "connect" => CmConnection::connect(addr)?,
-        _ => return Err("expected listen or connect".into()),
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [role, addr, dev, port, gid] = args.as_slice() else {
+        return Err("usage: cm_peer listen|connect ADDR DEVICE PORT GID".into());
     };
-    for (send, expected) in [(role == "connect", b"ping"), (role == "listen", b"pong")] {
-        let status = if send {
-            q.send(expected.to_vec())?
-        } else {
-            q.receive(vec![0xa5; 8])?
-        };
-        if status != PostStatus::Complete || !matches!(q.close(), Err(Error::Busy)) {
-            return Err("CM admission".into());
-        }
-        let result = complete(&mut q)?;
-        if result.bytes != 4
-            || &result.buffer[..4] != expected
-            || (!send && result.buffer[4..] != [0xa5; 4])
-        {
-            return Err("CM payload or guard".into());
-        }
-    }
-    // Flush a posted receive without exposing it to another local user.
-    if role == "listen" {
-        q.receive(vec![0; 8])?;
-        if !q.abort_until(Instant::now() + Duration::from_secs(5))? {
-            return Err("CM flush deadline".into());
-        }
+    let addr: SocketAddr = addr.parse()?;
+    let pd = ProtectionDomain::open(dev, port.parse()?, gid.parse()?, Limits::default())?;
+    let mut buf = pd.register_buffer(HostBuffer::from_vec(vec![0u8; 64])?, AccessFlags::SLAB_RW)?;
+    let mut qp_init = QpBuilder::<BufferLoan>::new().build(&pd)?;
+
+    let mut qp = if role == "listen" {
+        let (sge, loan) = buf.write_loan(0..12)?;
+        qp_init
+            .post_recv_one(RecvWr::new(sge), loan)
+            .map_err(|(e, _)| e)?;
+        let mut listener = CmListener::bind(addr, 16)?;
+        eprintln!("CM listening on port {}", listener.local_port());
+        listener.accept_qp(qp_init)?
     } else {
-        q.close()?;
+        qp_init.connect_cm(addr)?
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    if role == "listen" {
+        let mut got = 0usize;
+        while got == 0 {
+            qp.poll(|c| {
+                if let CompletionStatus::Success { bytes, .. } = c.status {
+                    got = bytes as usize;
+                }
+            })?;
+            if got == 0 && Instant::now() >= deadline {
+                return Err("CM receive timed out".into());
+            }
+            std::thread::yield_now();
+        }
+        println!(
+            "CM received: {}",
+            String::from_utf8_lossy(&buf.read(0..got)?)
+        );
+    } else {
+        buf.write(0..12)?.copy_from_slice(b"cm-orbit-v04");
+        let (sge, loan) = buf.read_loan(0..12)?;
+        qp.post_send_one(SendWr::send(sge), loan)
+            .map_err(|(e, _)| e)?;
+        let mut sent = false;
+        while !sent {
+            qp.poll(|c| {
+                if matches!(c.status, CompletionStatus::Success { .. }) {
+                    sent = true;
+                }
+            })?;
+            if !sent && Instant::now() >= deadline {
+                return Err("CM send timed out".into());
+            }
+            std::thread::yield_now();
+        }
     }
-    println!("Verified RDMA-CM ping/pong ({role}).");
+    qp.close()?;
+    buf.deregister()?;
+    pd.close()?;
     Ok(())
 }
