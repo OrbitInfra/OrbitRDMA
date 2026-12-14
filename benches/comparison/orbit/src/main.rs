@@ -44,7 +44,7 @@ fn send_bench(
     s: &mut TcpStream,
 ) -> Result<()> {
     let mut samples = Vec::with_capacity(COUNT);
-    let sge = buf.mr()?.sge(1, N)?;
+    let sge = buf.mr()?.sge(1, N as u32)?;
     for i in 0..TOTAL {
         let start;
         if server {
@@ -89,7 +89,7 @@ fn rw_bench(
         u64::from_be_bytes(rx[..8].try_into().unwrap()),
         u32::from_be_bytes(rx[8..12].try_into().unwrap()),
     );
-    let sge = buf.mr()?.sge(1, N)?;
+    let sge = buf.mr()?.sge(1, N as u32)?;
 
     if server {
         barrier(s)?;

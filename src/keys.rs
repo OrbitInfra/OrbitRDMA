@@ -21,13 +21,13 @@ impl KeyHistory {
         self.indices.len()
     }
 
-    #[cfg(any(feature = "provider", test))]
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
     }
 
     /// Whether every bindable tag on this provider index has already been used.
-    #[cfg(any(feature = "provider", test))]
+    #[cfg(test)]
     pub fn exhausted(&self, native_key: u32) -> bool {
         self.indices.get(&(native_key & !255)).is_some_and(|used| {
             (1..=255).all(|increment| {
@@ -51,7 +51,7 @@ impl KeyHistory {
         Ok(self.indices.entry(index).or_default())
     }
     /// Reserve a provider-named key before the firmware may make it accessible.
-    #[cfg(any(feature = "provider", test))]
+    #[cfg(test)]
     pub fn claim_exact(&mut self, key: u32) -> Result<bool> {
         if key == 0 {
             return Err(Error::Invalid("zero remote key"));

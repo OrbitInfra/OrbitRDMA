@@ -24,7 +24,7 @@ impl Sender for Orbit<'_> {
         let bank = self.cfg.bank(t.seq);
         let buf = &self.banks[self.cfg.slot(t)][bank];
         buf.write(1..9)?.copy_from_slice(&t.tag());
-        let sge = buf.mr()?.sge(1, self.cfg.bytes)?;
+        let sge = buf.mr()?.sge(1, self.cfg.bytes as u32)?;
         let (_, outcome) = self
             .group
             .post_send_one(self.queues[t.q], SendWr::send(sge), t)

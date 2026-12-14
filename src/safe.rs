@@ -336,7 +336,8 @@ impl RegisteredBuffer {
     pub fn read_loan(&self, range: Range<usize>) -> Result<(Sge, BufferLoan)> {
         self.check_range(&range)?;
         let inner = self.inner()?;
-        let len = range.end - range.start;
+        let len = u32::try_from(range.end - range.start)
+            .map_err(|_| Error::Invalid("SGE length exceeds u32::MAX"))?;
         let sge = inner.mr.sge(range.start, len)?;
         inner.lease.acquire_read()?;
         Ok((
@@ -353,7 +354,8 @@ impl RegisteredBuffer {
     pub fn write_loan(&self, range: Range<usize>) -> Result<(Sge, BufferLoan)> {
         self.check_range(&range)?;
         let inner = self.inner()?;
-        let len = range.end - range.start;
+        let len = u32::try_from(range.end - range.start)
+            .map_err(|_| Error::Invalid("SGE length exceeds u32::MAX"))?;
         let sge = inner.mr.sge(range.start, len)?;
         inner.lease.acquire_write()?;
         Ok((

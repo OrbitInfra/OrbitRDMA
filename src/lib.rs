@@ -3,11 +3,11 @@
 //! Architecture:
 //! - [`core`]: zero-allocation, lock-free O(1) slot rings, static slab [`MemoryRegion`]
 //!   (0-RTT RDMA READ/WRITE) + optional Type-2B [`MemoryWindow`], Type-State RC QPs
-//!   ([`Qp<Init, T>`] -> [`Qp<Rts, T>`]), O(1) tag-routed [`CqGroup<T>`], and
-//!   [`SharedReceiveQueue<T>`].
+//!   ([`Qp`] with [`Init`] -> [`Rts`]), O(1) tag-routed [`CqGroup`], and
+//!   [`SharedReceiveQueue`].
 //! - [`safe`]: thin lock-free safe host-buffer facade ([`HostBuffer`], [`RegisteredBuffer`],
 //!   [`BufferLoan`]) directly over [`core`].
-//! - [`cm`] *(optional feature `cm`)*: blocking standard RDMA-CM connection management.
+//! - `cm` *(optional feature `cm`)*: blocking standard RDMA-CM connection management.
 #![deny(unsafe_code)]
 
 #[cfg(not(target_os = "linux"))]
@@ -28,7 +28,7 @@ mod sys;
 
 #[cfg(target_os = "linux")]
 pub use core::{
-    AccessFlags, AsyncEvent, AtomicOperation, Budget, Completed, CompletionQueue, CompletionStatus,
+    AccessFlags, AsyncEvent, AtomicOperation, Completed, CompletionQueue, CompletionStatus,
     ConnectionParams, CqGroup, Cqe, DeviceCapabilities, Init, Limits, Link, MemberId, MemoryRegion,
     MemoryWindow, Port, PortAddress, PortAttributes, PostOutcome, ProtectionDomain, Qp, QpBuilder,
     QueueCapabilities, RecvWr, RemoteAccess, RemoteAddr, RemoteDescriptor, Rts, SendFlags, SendOp,

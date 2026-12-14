@@ -171,7 +171,6 @@ impl Native {
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative device count"))?;
         Ok(list)
     }
-    #[cfg(feature = "provider")]
     pub(crate) fn device_nodes(&self) -> io::Result<Vec<(String, String)>> {
         let list = self.list()?;
         let mut devices = Vec::new();
@@ -204,16 +203,6 @@ use crate::Error;
 use crate::resource::{Fault, Result as RdmaResult};
 
 pub(crate) struct Handle<T>(NonNull<T>);
-#[cfg(feature = "provider")]
-impl<T> Handle<T> {
-    /// The caller retains the correctly typed native object for every use of the token.
-    pub(crate) unsafe fn borrowed(raw: *mut c_void) -> Result<Self, i32> {
-        NonNull::new(raw.cast()).map(Self).ok_or(libc::EINVAL)
-    }
-    pub(crate) fn raw(self) -> *mut c_void {
-        self.0.as_ptr().cast()
-    }
-}
 impl<T> Copy for Handle<T> {}
 impl<T> Clone for Handle<T> {
     fn clone(&self) -> Self {

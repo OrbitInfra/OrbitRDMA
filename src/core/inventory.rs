@@ -148,6 +148,14 @@ pub fn gid_metadata(
     Ok((kind, (!net_device.is_empty()).then_some(net_device), index))
 }
 
+/// List `(verbs_name, uverbs_dev_node)` pairs exported by `libibverbs` without opening any device.
+pub fn device_nodes() -> Result<Vec<(String, String)>> {
+    crate::sys::get()
+        .map_err(Error::Load)?
+        .device_nodes()
+        .map_err(Error::DeviceList)
+}
+
 /// Whether the uverbs character device is readable and writable under this devfs root.
 pub fn accessible(dev: &Path, name: &str) -> bool {
     if !valid_name(name) {
