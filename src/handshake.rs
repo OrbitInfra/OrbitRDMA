@@ -11,8 +11,12 @@ fn field<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
 }
 
 impl ConnectionParams {
-    fn encode(self) -> [u8; 30] {
-        let mut bytes = [0; 30];
+    /// Fixed wire encoding length in bytes for [`Self::to_bytes`] and [`Self::from_bytes`].
+    pub const WIRE_LEN: usize = 30;
+
+    /// Encode these connection parameters into the fixed 30-byte network-order wire record.
+    pub fn to_bytes(self) -> [u8; Self::WIRE_LEN] {
+        let mut bytes = [0; Self::WIRE_LEN];
         bytes[..4].copy_from_slice(&self.qpn.to_be_bytes());
         bytes[4..8].copy_from_slice(&self.psn.to_be_bytes());
         bytes[8..10].copy_from_slice(&self.lid.to_be_bytes());
@@ -26,7 +30,8 @@ impl ConnectionParams {
         bytes
     }
 
-    fn decode(bytes: &[u8; 30]) -> Result<Self, Error> {
+    /// Decode a 30-byte wire record produced by [`Self::to_bytes`].
+    pub fn from_bytes(bytes: &[u8; Self::WIRE_LEN]) -> Result<Self, Error> {
         let mut input = bytes.as_slice();
         let qpn = u32::from_be_bytes(field(&mut input)?);
         let psn = u32::from_be_bytes(field(&mut input)?);
@@ -49,6 +54,14 @@ impl ConnectionParams {
             initiator_depth,
             responder_depth,
         })
+    }
+
+    fn encode(self) -> [u8; 30] {
+        self.to_bytes()
+    }
+
+    fn decode(bytes: &[u8; 30]) -> Result<Self, Error> {
+        Self::from_bytes(bytes)
     }
 }
 

@@ -25,11 +25,47 @@ impl Native {
         if bind {
             access |= ffi::IBV_ACCESS_MW_BIND;
         }
+        self.register_access(pd, ptr.as_ptr().cast(), len, access)
+    }
+
+    pub(crate) fn register_access(
+        &self,
+        pd: Pd,
+        ptr: *mut c_void,
+        len: usize,
+        access: u32,
+    ) -> RdmaResult<Mr> {
         handle(
-            // SAFETY: the caller owns the entire stable host range and PD until successful deregistration.
-            unsafe { (self.ibv_reg_mr)(pd.0.as_ptr(), ptr.as_ptr().cast(), len, access as c_int) },
+            // SAFETY: the caller owns the entire stable range and PD until successful deregistration.
+            unsafe { (self.ibv_reg_mr)(pd.0.as_ptr(), ptr, len, access as c_int) },
             "ibv_reg_mr",
         )
+    }
+
+    #[cfg(feature = "dmabuf")]
+    pub(crate) fn register_dmabuf(
+        &self,
+        pd: Pd,
+        offset: u64,
+        len: usize,
+        iova: u64,
+        fd: c_int,
+        access: u32,
+    ) -> RdmaResult<Mr> {
+        let verb = self.dmabuf.ok_or(Error::Unsupported("ibv_reg_dmabuf_mr"))?;
+        if fd < 0 {
+            return Err(Error::Invalid("dmabuf fd"));
+        }
+        handle(
+            // SAFETY: the caller retains the export FD, backing allocation and PD until deregistration.
+            unsafe { verb(pd.0.as_ptr().cast(), offset, len, iova, fd, access as c_int).cast() },
+            "ibv_reg_dmabuf_mr",
+        )
+    }
+
+    pub(crate) fn remote_key(mr: Mr) -> u32 {
+        // SAFETY: the caller retains this MR and its immutable rkey.
+        unsafe { (*mr.0.as_ptr()).rkey }
     }
     pub(crate) fn window(&self, pd: Pd) -> RdmaResult<(Mw, u32)> {
         // SAFETY: this PD and its context remain live. Provider ops are immutable for the context.

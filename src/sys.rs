@@ -39,6 +39,9 @@ pub(crate) mod ffi {
 }
 
 type PortSpeed = unsafe extern "C" fn(*mut ffi::ibv_context, u32, *mut u64) -> c_int;
+#[cfg(feature = "dmabuf")]
+pub(crate) type DmaBufVerb =
+    unsafe extern "C" fn(*mut c_void, u64, usize, u64, c_int, c_int) -> *mut c_void;
 
 macro_rules! exports {
     ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty = $missing:expr;)+) => {
@@ -49,7 +52,7 @@ macro_rules! exports {
             #[allow(dead_code)]
             pub(crate) port_speed: Option<PortSpeed>,
             #[cfg(feature = "dmabuf")]
-            pub(crate) dmabuf: Option<crate::provider::DmaBufVerb>,
+            pub(crate) dmabuf: Option<DmaBufVerb>,
             _library: Library,
         }
 
@@ -72,7 +75,7 @@ macro_rules! exports {
                         .ok().map(|symbol| *symbol),
                     #[cfg(feature = "dmabuf")]
                     // SAFETY: the optional dma-buf entry point has the rdma-core ABI and the table retains the DSO.
-                    dmabuf: unsafe { library.get::<crate::provider::DmaBufVerb>(b"ibv_reg_dmabuf_mr\0") }
+                    dmabuf: unsafe { library.get::<DmaBufVerb>(b"ibv_reg_dmabuf_mr\0") }
                         .ok().map(|symbol| *symbol),
                     _library: library,
                 })

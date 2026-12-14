@@ -12,6 +12,8 @@
 compile_error!("orbit-rdma requires a Linux target and rdma-core development headers");
 
 #[cfg(target_os = "linux")]
+pub mod core;
+#[cfg(target_os = "linux")]
 mod device;
 #[cfg(target_os = "linux")]
 mod handshake;
