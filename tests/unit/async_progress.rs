@@ -109,10 +109,13 @@ fn async_event_races_and_errors() {
             } else {
                 let mut got = None;
                 let n = rt
-                    .block_on(timeout(
-                        Duration::from_secs(2),
-                        q.wait_progress_async(|c| got = Some(c.token)),
-                    ))
+                    .block_on(async {
+                        timeout(
+                            Duration::from_secs(2),
+                            q.wait_progress_async(|c| got = Some(c.token)),
+                        )
+                        .await
+                    })
                     .unwrap()
                     .unwrap();
                 assert_eq!(n, 1, "{mode}");
