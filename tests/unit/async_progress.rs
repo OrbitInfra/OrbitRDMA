@@ -16,7 +16,7 @@ fn runtime() -> Runtime {
 
 fn connect_async<T>(pd: &ProtectionDomain) -> Qp<Rts, T> {
     let q = QpBuilder::new()
-        .event_channel(true)
+        .with_event_channel(true)
         .psn(0x1234)
         .build(pd)
         .unwrap();

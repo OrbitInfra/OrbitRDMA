@@ -65,7 +65,11 @@ fn cm_passive_listener_accepts_core_qp_and_srq_survives_route_reject() {
                 .unwrap();
             let sge = buf.mr().unwrap().sge(0, 4).unwrap();
             srq.post_recv(sge, 1).unwrap();
-            let q = QpBuilder::new().psn(1).srq(srq.clone()).build(&pd).unwrap();
+            let q = QpBuilder::new()
+                .psn(1)
+                .with_srq(srq.clone())
+                .build(&pd)
+                .unwrap();
             p.option("cm_other_gid");
             assert!(matches!(
                 q.connect_cm(SocketAddr::from(([127, 0, 0, 1], 4444))),
