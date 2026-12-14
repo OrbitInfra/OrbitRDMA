@@ -102,4 +102,58 @@ impl Native {
             "ibv_alloc_pd",
         )
     }
+
+    pub(crate) fn async_fd(ctx: Context) -> RdmaResult<std::os::fd::RawFd> {
+        // SAFETY: the owning context remains live while inspecting its async_fd.
+        let fd = unsafe { (*ctx.0.as_ptr()).async_fd };
+        if fd < 0 {
+            return Err(Error::Invalid("async event fd"));
+        }
+        // SAFETY: setting O_NONBLOCK on the context's async_fd is standard verbs practice.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(Error::Native {
+                operation: "async event fcntl F_GETFL",
+                code: io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or(libc::EIO),
+            });
+        }
+        if flags & libc::O_NONBLOCK == 0 {
+            // SAFETY: preserve existing flags on the live async_fd.
+            if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+                return Err(Error::Native {
+                    operation: "async event fcntl F_SETFL",
+                    code: io::Error::last_os_error()
+                        .raw_os_error()
+                        .unwrap_or(libc::EIO),
+                });
+            }
+        }
+        Ok(fd)
+    }
+
+    pub(crate) fn poll_async_event(&self, ctx: Context) -> RdmaResult<Option<(u32, u8)>> {
+        let _ = Self::async_fd(ctx)?;
+        let mut event = ffi::ibv_async_event::default();
+        // SAFETY: ctx is live and event is writable; we acknowledge immediately on success.
+        let rc = unsafe { (self.ibv_get_async_event)(ctx.0.as_ptr(), &mut event) };
+        if rc != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::WouldBlock {
+                return Ok(None);
+            }
+            return Err(Error::Native {
+                operation: "ibv_get_async_event",
+                code: err.raw_os_error().unwrap_or(libc::EIO),
+            });
+        }
+        let kind = event.event_type;
+        // SAFETY: port_num is a small integer union member valid for port-scoped events;
+        // for device/QP events we read zero-initialized or union bytes safely as u8.
+        let port = unsafe { event.element.port_num }.clamp(0, 255) as u8;
+        // SAFETY: acknowledge the exact event obtained above.
+        unsafe { (self.ibv_ack_async_event)(&mut event) };
+        Ok(Some((kind, port)))
+    }
 }
