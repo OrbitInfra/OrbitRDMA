@@ -22,7 +22,7 @@ pub mod srq;
 pub mod types;
 pub mod wr;
 
-pub use budget::{Limits, SharedQueueUsage, Usage};
+pub use budget::{Limits, Usage};
 pub use cq::CompletionQueue;
 pub use device::{AsyncEvent, ProtectionDomain};
 pub use group::{CqGroup, MemberId};

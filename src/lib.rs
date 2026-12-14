@@ -32,8 +32,8 @@ pub use core::{
     ConnectionParams, CqGroup, Cqe, DeviceCapabilities, Init, Limits, Link, MemberId, MemoryRegion,
     MemoryWindow, Port, PortAddress, PortAttributes, PostOutcome, ProtectionDomain, Qp, QpBuilder,
     QueueCapabilities, RecvWr, RemoteAccess, RemoteAddr, RemoteDescriptor, Rts, SendFlags, SendOp,
-    SendWr, Sge, SgeList, SharedQueueUsage, SharedReceiveQueue, SlotOp, SlotRing, Usage, WrId,
-    inventory, link_speed_mbps,
+    SendWr, Sge, SgeList, SharedReceiveQueue, SlotOp, SlotRing, Usage, WrId, inventory,
+    link_speed_mbps,
 };
 #[cfg(target_os = "linux")]
 pub use safe::{BufferLoan, HostBuffer, ReadGuard, RegisteredBuffer, WriteGuard};
